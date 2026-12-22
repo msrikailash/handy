@@ -3,6 +3,7 @@ import {
   clearPortalSnapshot,
   getLatestPortalSnapshot,
   isExtensionAvailable,
+  refreshPortalSnapshot,
 } from "@/services/extension/handyExtensionBridge";
 
 const AVAILABILITY_KEY = ["collegePortalExtension", "available"];
@@ -34,7 +35,11 @@ export function useCollegePortalSync() {
 
   async function sync() {
     const { data: available } = await availabilityQuery.refetch();
-    if (available) await snapshotQuery.refetch();
+    if (!available) return;
+    // Pull live data from the portal first, then read the capture back. An
+    // older extension build ignores the message and still serves its snapshot.
+    await refreshPortalSnapshot();
+    await snapshotQuery.refetch();
   }
 
   async function clear() {

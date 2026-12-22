@@ -40,6 +40,17 @@ export function CollegePortalSyncCard() {
 
   async function handleSync() {
     await sync();
+    // The extension syncs straight to Firestore while it refreshes, so the
+    // screens already open need their cached student, subjects, attendance
+    // and timetable reread too.
+    await refreshStudent();
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["subjectsWithAttendance"] }),
+      queryClient.invalidateQueries({ queryKey: ["activeSubjects"] }),
+      queryClient.invalidateQueries({ queryKey: ["attendanceSummary"] }),
+      queryClient.invalidateQueries({ queryKey: ["subject"] }),
+      queryClient.invalidateQueries({ queryKey: ["timetable"] }),
+    ]);
     setJustSynced(true);
     setTimeout(() => setJustSynced(false), 2000);
   }
@@ -51,12 +62,15 @@ export function CollegePortalSyncCard() {
     try {
       await importCollegePortalSnapshot(user.uid, student.rollNumber, snapshot);
       await refreshStudent();
-      // Home and the subject screens read these; without this they'd keep
-      // showing the pre-sync numbers until the cache expired on its own.
+      // Home, subject and timetable screens read these; without this they'd
+      // keep showing the pre-sync numbers, subjects and faculty until the
+      // cache expired on its own.
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["subjectsWithAttendance"] }),
+        queryClient.invalidateQueries({ queryKey: ["activeSubjects"] }),
         queryClient.invalidateQueries({ queryKey: ["attendanceSummary"] }),
         queryClient.invalidateQueries({ queryKey: ["subject"] }),
+        queryClient.invalidateQueries({ queryKey: ["timetable"] }),
       ]);
       setJustImported(true);
       setTimeout(() => setJustImported(false), 2500);

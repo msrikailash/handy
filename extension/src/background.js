@@ -14,6 +14,13 @@
 // Loaded as an ES module ("type": "module" in manifest.json) so it can import
 // the modules below; the content scripts remain plain non-module scripts.
 import { ACCOUNT_PASSWORD, ACCOUNT_STATE, forgetAccount, getAccount, setPassword } from "./account.js";
+import {
+  ATTENDANCE_CHANGES_KEY,
+  appendAttendanceChanges,
+  diffAttendanceSnapshots,
+  isWithinRetention,
+  pruneAttendanceChanges,
+} from "./attendanceHistory.js";
 import { syncSnapshotToCloud } from "./cloudSync.js";
 import { checkForUpdate, dismissUpdate, getStoredUpdate } from "./updateCheck.js";
 
@@ -30,18 +37,34 @@ const HISTORY_KEY = "handy:history";
 // was already wrong for everyone but the first student to use the browser.
 const TIMETABLE_KEY = "handy:timetablesByRoll";
 const AUTO_TIMETABLE_KEY = "handy:autoTimetablePending";
+const PROFILE_REFRESH_KEY = "handy:refreshProfilePending";
 const MAX_HISTORY = 20;
 
 const TIMETABLE_PAGE_URL = "https://info.aec.edu.in/aus/Academics/studenttimetableoption.aspx";
+/**
+ * The profile page normally calls ShowStudentProfileNew on load; capture.main.js
+ * observes that, and profileRefresh.js calls the same endpoint directly if the
+ * page's own script doesn't fire.
+ */
+const PROFILE_PAGE_URL = "https://info.aec.edu.in/aus/Academics/StudentProfile.aspx?scrid=17";
 /** Give the helper tab this long to produce a timetable before leaving it to the student. */
 const AUTO_TIMETABLE_TIMEOUT_MS = 30_000;
+/** Manual Sync waits only a short while for the timetable before syncing attendance alone. */
+const TIMETABLE_REFRESH_TIMEOUT_MS = 10_000;
+/** How long a manual Sync waits for the portal to return a fresh profile capture. */
+const PROFILE_REFRESH_TIMEOUT_MS = 15_000;
 
 /** Tab this extension opened by itself, so it can close it again once it's done its job. */
 let helperTabId = null;
+/** Resolves a manual Sync's wait for the fresh timetable capture. */
+let timetableWait = null;
+/** Profile tab opened by a manual Sync to fetch live attendance, plus whoever is waiting on it. */
+let profileTabId = null;
+let profileRefresh = null;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "CAPTURE_SNAPSHOT" && message.snapshot) {
-    handleProfileCapture(message.snapshot)
+    handleProfileCapture(message.snapshot, sender?.tab?.id)
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, error: String(error?.message ?? error) }));
     return true; // keep the message channel open for the async response
@@ -52,6 +75,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, error: String(error?.message ?? error) }));
     return true;
+  }
+
+  // profileRefresh.js couldn't reach the portal (signed out, redirect, network
+  // error). Stop waiting immediately and fall back to the stored snapshot.
+  if (message?.type === "PROFILE_REFRESH_FAILED") {
+    settleProfileRefresh(null);
+    sendResponse({ ok: true });
+    return false;
   }
 
   handlePopupMessage(message).then(sendResponse);
@@ -83,15 +114,58 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === UPDATE_CHECK_ALARM) checkForUpdate().catch(() => {});
 });
 
-async function handleProfileCapture(snapshot) {
+// If the student closes a helper tab by hand, stop treating it as in flight
+// and release anyone waiting on it instead of hanging until the timeout.
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === helperTabId) {
+    helperTabId = null;
+    chrome.storage.local.set({ [AUTO_TIMETABLE_KEY]: false }).catch(() => {});
+    settleTimetableWait(false);
+  }
+  if (tabId === profileTabId) settleProfileRefresh(null);
+});
+
+async function handleProfileCapture(snapshot, senderTabId = null) {
+  const isManualRefresh =
+    Boolean(profileRefresh) && (profileTabId === null || senderTabId === profileTabId);
+  // The page's own script and profileRefresh.js can both report the same
+  // manual Sync. Only the first capture drives the refresh (and opens the
+  // timetable tab); the duplicate must not settle the waiter early.
+  if (isManualRefresh && profileRefresh.captureAccepted) {
+    return { ok: true, duplicate: true };
+  }
+  if (isManualRefresh) profileRefresh.captureAccepted = true;
+
   await storeSnapshot(snapshot);
 
+  // A manual Sync must refresh the timetable too: keeping the first
+  // timetable ever captured left the old semester's classes, subjects and
+  // faculty frozen while attendance moved on. Wait for it here so the
+  // merged snapshot is synced in one go.
+  let timetableRefreshed = false;
+  if (isManualRefresh) {
+    timetableRefreshed = await ensureTimetableCaptured(snapshot.rollNumber, {
+      force: true,
+      wait: true,
+    });
+  }
+
   const result = await syncNow();
-  // The timetable lives on a different page the student has no reason to
-  // visit, so fetch it for them rather than leaving Timetable/Leave Planner
-  // permanently empty.
-  await ensureTimetableCaptured(snapshot.rollNumber);
-  return { ok: true, ...result };
+
+  // On an ordinary page visit (not a manual Sync), kick off the first-time
+  // timetable capture in the background; its own handler re-syncs once it
+  // arrives.
+  if (!isManualRefresh) {
+    await ensureTimetableCaptured(snapshot.rollNumber);
+  }
+
+  // A manual Sync from the popup opened this tab and is waiting for the
+  // fresh capture; hand it the result and close the helper tab. profileTabId
+  // can still be null if the capture arrives before tabs.create resolves.
+  if (profileRefresh && (profileTabId === null || senderTabId === profileTabId)) {
+    settleProfileRefresh(result);
+  }
+  return { ok: true, ...result, timetableRefreshed };
 }
 
 async function handleTimetableCapture(timetable) {
@@ -103,6 +177,13 @@ async function handleTimetableCapture(timetable) {
   await chrome.storage.local.set({ [AUTO_TIMETABLE_KEY]: false });
   await closeHelperTab();
 
+  // A manual Sync is waiting on this capture and will sync the merged
+  // attendance + timetable snapshot itself, so don't write the same data twice.
+  if (timetableWait) {
+    settleTimetableWait(true);
+    return { ok: true, deferred: true };
+  }
+
   // The timetable is only writable attached to a profile capture (it needs
   // the student's identity and branch), so re-sync the merged snapshot.
   const snapshot = await getStoredSnapshot();
@@ -111,7 +192,29 @@ async function handleTimetableCapture(timetable) {
 }
 
 async function storeSnapshot(snapshot) {
-  await chrome.storage.local.set({ [SNAPSHOT_KEY]: snapshot });
+  const {
+    [SNAPSHOT_KEY]: previous = null,
+    [ATTENDANCE_CHANGES_KEY]: changesByRoll = {},
+  } = await chrome.storage.local.get([SNAPSHOT_KEY, ATTENDANCE_CHANGES_KEY]);
+
+  // Compare before overwriting: the previous capture is the baseline for the
+  // local attendance-change log. Different students or a repeated capture of
+  // the same profile do not produce changes.
+  const now = Date.now();
+  const changes =
+    previous?.rollNumber &&
+    previous.rollNumber === snapshot.rollNumber &&
+    previous.capturedAt !== snapshot.capturedAt
+      ? diffAttendanceSnapshots(previous, snapshot, new Date(now).toISOString())
+      : [];
+  const nextChanges = changes.length
+    ? appendAttendanceChanges(changesByRoll, snapshot.rollNumber, changes, now)
+    : pruneAttendanceChanges(changesByRoll, now);
+
+  await chrome.storage.local.set({
+    [SNAPSHOT_KEY]: snapshot,
+    [ATTENDANCE_CHANGES_KEY]: nextChanges,
+  });
 
   const { [HISTORY_KEY]: history = [] } = await chrome.storage.local.get(HISTORY_KEY);
   const next = [snapshot, ...history.filter((entry) => entry.capturedAt !== snapshot.capturedAt)].slice(
@@ -192,28 +295,67 @@ async function retryPendingSync() {
  * script to click anything — without it, it stays passive on pages the
  * student opened themselves.
  */
-async function ensureTimetableCaptured(rollNumber) {
+async function ensureTimetableCaptured(rollNumber, { force = false, wait = false } = {}) {
+  if (!rollNumber) return false;
   // Asked about *this* student, not about whether any timetable exists at all.
   // The old global check meant the first student to use the browser was the
   // only one it ever fetched a timetable for.
-  if (await getTimetableFor(rollNumber)) return;
-  if (helperTabId !== null) return; // one attempt at a time
+  if (!force && (await getTimetableFor(rollNumber))) return false;
+  if (helperTabId !== null) {
+    // A manual refresh supersedes any older stale helper tab; an ordinary
+    // capture still leaves the one attempt alone.
+    if (!force) return false;
+    await closeHelperTab();
+  }
 
   await chrome.storage.local.set({ [AUTO_TIMETABLE_KEY]: true });
 
-  const tab = await chrome.tabs.create({ url: TIMETABLE_PAGE_URL, active: false });
+  let resolveWait = null;
+  const waitPromise = wait
+    ? new Promise((resolve) => {
+        resolveWait = resolve;
+        timetableWait = resolve;
+      })
+    : null;
+
+  let tab;
+  try {
+    tab = await chrome.tabs.create({ url: TIMETABLE_PAGE_URL, active: false });
+  } catch (error) {
+    await chrome.storage.local.set({ [AUTO_TIMETABLE_KEY]: false });
+    if (resolveWait) {
+      timetableWait = null;
+      resolveWait(false);
+    }
+    return false;
+  }
   helperTabId = tab.id;
 
   // If the page never yields a timetable (layout changed, session expired),
-  // stop tracking but leave the tab open — it's the student's way to finish
-  // the job by hand, and silently closing it would hide the problem.
-  setTimeout(async () => {
-    if (helperTabId === tab.id) {
-      console.warn("[Handy] timetable auto-capture timed out — leaving the tab open");
-      helperTabId = null;
-      await chrome.storage.local.set({ [AUTO_TIMETABLE_KEY]: false });
-    }
-  }, AUTO_TIMETABLE_TIMEOUT_MS);
+  // stop tracking. A first-time capture leaves the tab open so the student can
+  // finish by hand; a short-lived manual refresh closes its helper instead.
+  setTimeout(
+    async () => {
+      if (helperTabId === tab.id) {
+        console.warn("[Handy] timetable auto-capture timed out");
+        helperTabId = null;
+        await chrome.storage.local.set({ [AUTO_TIMETABLE_KEY]: false });
+        settleTimetableWait(false);
+        if (force) chrome.tabs.remove(tab.id).catch(() => {});
+      }
+    },
+    force ? TIMETABLE_REFRESH_TIMEOUT_MS : AUTO_TIMETABLE_TIMEOUT_MS,
+  );
+
+  if (wait) return await waitPromise;
+  return true;
+}
+
+function settleTimetableWait(value) {
+  if (!timetableWait) return;
+  const resolve = timetableWait;
+  timetableWait = null;
+  resolve(value);
 }
 
 async function closeHelperTab() {
@@ -227,15 +369,76 @@ async function closeHelperTab() {
   }
 }
 
+/**
+ * Opens the Student Profile page in a background tab so the portal's own
+ * request is observed and captured fresh.
+ *
+ * Syncing the stored snapshot alone only re-uploads the last capture, which
+ * looks successful while the attendance on screen never moves. This is what
+ * makes the popup's Sync button actually pull current figures.
+ *
+ * Resolves with the capture's sync result, or null when the portal never
+ * answered (signed out, offline, page changed) — the caller then falls back to
+ * pushing the stored snapshot and tells the student fresh data was not read.
+ */
+function requestFreshProfileCapture() {
+  if (profileRefresh) return profileRefresh.promise;
+
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  const timer = setTimeout(() => settleProfileRefresh(null), PROFILE_REFRESH_TIMEOUT_MS);
+  profileRefresh = { promise, resolve, timer };
+  chrome.storage.local.set({ [PROFILE_REFRESH_KEY]: true }).catch(() => {});
+
+  chrome.tabs
+    .create({ url: PROFILE_PAGE_URL, active: false })
+    .then(async (tab) => {
+      if (!profileRefresh) {
+        // Already timed out while the tab was opening.
+        await chrome.tabs.remove(tab.id).catch(() => {});
+        return;
+      }
+      profileTabId = tab.id;
+    })
+    .catch(() => settleProfileRefresh(null));
+
+  return promise;
+}
+
+function settleProfileRefresh(result) {
+  if (!profileRefresh) return;
+  const current = profileRefresh;
+  profileRefresh = null;
+  clearTimeout(current.timer);
+  chrome.storage.local.set({ [PROFILE_REFRESH_KEY]: false }).catch(() => {});
+
+  const tabId = profileTabId;
+  profileTabId = null;
+  if (tabId !== null) chrome.tabs.remove(tabId).catch(() => {});
+
+  current.resolve(result);
+}
+
 /** Everything the popup renders, in one round trip. */
 async function buildStatus() {
   const snapshot = await getStoredSnapshot();
   const rollNumber = snapshot?.rollNumber ?? null;
   const account = rollNumber ? await getAccount(rollNumber) : null;
+  const { [ATTENDANCE_CHANGES_KEY]: changesByRoll = {} } =
+    await chrome.storage.local.get(ATTENDANCE_CHANGES_KEY);
+  const now = Date.now();
+  const attendanceChanges = rollNumber
+    ? (changesByRoll[rollNumber] ?? [])
+        .filter((change) => isWithinRetention(change, now))
+        .slice(0, 20)
+    : [];
 
   return {
     ok: true,
     snapshot,
+    attendanceChanges,
     password: ACCOUNT_PASSWORD,
     account: account
       ? {
@@ -262,10 +465,20 @@ async function handlePopupMessage(message) {
       return buildStatus();
 
     case "SYNC_NOW": {
-      const result = await syncNow();
-      const snapshot = await getStoredSnapshot();
-      await ensureTimetableCaptured(snapshot?.rollNumber);
-      return { ...(await buildStatus()), syncResult: result };
+      // Try to read fresh data from the portal first; only push the stored
+      // snapshot if the portal didn't answer within the timeout.
+      const captured = await requestFreshProfileCapture();
+      let result = captured;
+      if (!captured) {
+        result = await syncNow();
+        const snapshot = await getStoredSnapshot();
+        await ensureTimetableCaptured(snapshot?.rollNumber);
+      }
+      return {
+        ...(await buildStatus()),
+        syncResult: result,
+        refreshed: Boolean(captured),
+      };
     }
 
     case "RESET": {
@@ -275,7 +488,9 @@ async function handlePopupMessage(message) {
         SNAPSHOT_KEY,
         HISTORY_KEY,
         TIMETABLE_KEY,
+        ATTENDANCE_CHANGES_KEY,
         AUTO_TIMETABLE_KEY,
+        PROFILE_REFRESH_KEY,
         // The retired global slot, cleared on reset so an old install stops
         // carrying one student's timetable around.
         "handy:lastTimetable",
@@ -296,6 +511,12 @@ async function handleExternalMessage(message) {
 
     case "GET_LATEST_SNAPSHOT":
       return { ok: true, snapshot: await getStoredSnapshot() };
+
+    /** Lets Handy's "Sync now" ask the extension to pull fresh portal data. */
+    case "REFRESH_SNAPSHOT": {
+      const result = await requestFreshProfileCapture();
+      return { ok: true, refreshed: Boolean(result), snapshot: await getStoredSnapshot() };
+    }
 
     /**
      * Lets Handy offer "continue as <roll number>" instead of a login form.
@@ -345,7 +566,7 @@ async function handleExternalMessage(message) {
     }
 
     case "CLEAR_SNAPSHOT":
-      await chrome.storage.local.remove([SNAPSHOT_KEY, HISTORY_KEY, TIMETABLE_KEY]);
+      await chrome.storage.local.remove([SNAPSHOT_KEY, HISTORY_KEY, TIMETABLE_KEY, ATTENDANCE_CHANGES_KEY]);
       return { ok: true };
 
     default:

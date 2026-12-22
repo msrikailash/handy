@@ -16,38 +16,54 @@
 (() => {
   const PAGE_PATTERN = /studenttimetableoption\.aspx/i;
   const AUTO_FLAG = "handy:autoTimetablePending";
+  const SNAPSHOT_KEY = "handy:lastSnapshot";
+  const TIMETABLE_KEY = "handy:timetablesByRoll";
   const SHOW_BUTTON = /show|view|display|submit|get|timetable/i;
 
   if (!PAGE_PATTERN.test(window.location.href)) return;
 
-  chrome.storage.local.get(AUTO_FLAG).then(({ [AUTO_FLAG]: pending }) => {
-    if (!pending) return; // The student opened this page themselves — stay passive.
-    // WebForms hydrates its controls after load; retry rather than assuming
-    // the page is ready the moment this script runs.
-    attempt(0);
-  });
+  chrome.storage.local
+    .get([AUTO_FLAG, SNAPSHOT_KEY, TIMETABLE_KEY])
+    .then(({ [AUTO_FLAG]: pending, [SNAPSHOT_KEY]: snapshot, [TIMETABLE_KEY]: byRoll }) => {
+      if (!pending) return; // The student opened this page themselves — stay passive.
+      const previousName = snapshot?.rollNumber ? byRoll?.[snapshot.rollNumber]?.name : null;
+      // WebForms hydrates its controls after load; retry rather than assuming
+      // the page is ready the moment this script runs.
+      attempt(0, previousName);
+    });
 
-  function attempt(tries) {
+  function normalize(value) {
+    return String(value ?? "").trim().toLowerCase();
+  }
+
+  function attempt(tries, previousName) {
     if (tries > 10) {
       console.warn("[Handy] gave up auto-selecting a timetable — no usable control found");
       return;
     }
-    if (selectTimetable()) return;
-    setTimeout(() => attempt(tries + 1), 500);
+    if (selectTimetable(previousName)) return;
+    setTimeout(() => attempt(tries + 1, previousName), 500);
   }
 
-  function selectTimetable() {
-    // A dropdown of timetables: pick the first real option (index 0 is
-    // typically "-- Select --") and let its postback fire.
+  function selectTimetable(previousName) {
+    // A dropdown of timetables: keep the student's existing timetable/section
+    // when its option is still listed, otherwise use the page's current
+    // selection, then the first real option (index 0 is typically "-- Select --").
     for (const select of document.querySelectorAll("select")) {
       const options = [...select.options].filter((o) => o.value && o.value !== "0" && o.value !== "-1");
       if (options.length === 0) continue;
 
-      if (select.value !== options[0].value) {
-        select.value = options[0].value;
-        select.dispatchEvent(new Event("input", { bubbles: true }));
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      }
+      const wanted = normalize(previousName);
+      const chosen =
+        (wanted && options.find((o) => normalize(o.textContent) === wanted)) ||
+        options.find((o) => o.value === select.value) ||
+        options[0];
+
+      if (select.value !== chosen.value) select.value = chosen.value;
+      // Fire the postback even when the value was already selected on load;
+      // the page only fetches the timetable in response to a change/postback.
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
 
       // A dropdown with an auto-postback needs nothing more; one without it
       // needs the button below, so fall through and try that too.

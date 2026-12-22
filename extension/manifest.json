@@ -46,6 +46,12 @@
     },
     {
       "matches": ["https://info.aec.edu.in/*"],
+      "js": ["src/parser.js", "src/profileRefresh.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": ["https://info.aec.edu.in/*"],
       "js": ["src/autoTimetable.js"],
       "run_at": "document_idle",
       "all_frames": true

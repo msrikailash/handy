@@ -79,6 +79,19 @@ export async function getLatestPortalSnapshot(): Promise<CollegePortalSnapshot |
   return res?.snapshot ?? null;
 }
 
+/**
+ * Asks the extension to open the portal's Student Profile page in a background
+ * tab and capture live data. Waits past the extension's own 15-second capture
+ * timeout so a slow portal still answers instead of being cut off at 4s.
+ */
+export async function refreshPortalSnapshot(): Promise<boolean> {
+  const res = await sendToExtension<{ ok: boolean; refreshed?: boolean }>(
+    { type: "REFRESH_SNAPSHOT" },
+    20_000,
+  );
+  return Boolean(res?.refreshed);
+}
+
 export interface ExtensionAccount {
   rollNumber: string;
   password: string;

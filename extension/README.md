@@ -32,6 +32,20 @@ It does hold one credential: the **Handy** password it generates for you (see
 3. `src/background.js` stores the latest capture in `chrome.storage.local`
    and then syncs it to Firestore as *you* (see below). The two captures are
    stored separately and merged, since they come from different pages.
+   Manual **Sync** (popup or Handy's "Sync now") opens the Student Profile
+   page in a background tab to fetch live figures — re-uploading the stored
+   snapshot alone would leave old attendance on screen while reporting success.
+   If the page's own script doesn't fire `ShowStudentProfileNew` (or the tab is
+   redirected), `src/profileRefresh.js` calls the same endpoint directly from
+   the signed-in portal page using the roll number and token embedded there;
+   the response is parsed and synced through the exact same path. The same
+   manual Sync also refreshes the timetable (subjects, faculty, rooms and
+   slots) in a background tab, so a timetable captured in an earlier semester
+   does not stay frozen just because attendance updates. Attendance movements
+   between consecutive captures are diffed locally and kept in
+   `chrome.storage.local` (`handy:attendanceChangesByRoll`) for up to one week,
+   with the latest ones shown in the popup - no Firestore collection or server
+   deploy needed.
 4. The Handy web app (an allow-listed origin in `manifest.json`'s
    `externally_connectable`) can also ask the extension for the snapshot and
    for the account credential, via `chrome.runtime.sendMessage`.
@@ -106,7 +120,9 @@ The timetable only hits the network when something is chosen on
 purely passive extension would never see it. After a profile capture with no
 timetable stored, `background.js` opens that page in a **background tab** and
 `src/autoTimetable.js` picks a timetable there; the tab closes itself as soon
-as the capture lands.
+as the capture lands. Manual Sync forces this capture again even when a
+timetable is already stored, and `autoTimetable.js` prefers the student's
+current timetable option so it doesn't jump to another section.
 
 Two things to know if this misbehaves:
 

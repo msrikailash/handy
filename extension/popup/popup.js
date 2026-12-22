@@ -7,6 +7,10 @@
 const HANDY_URL = "https://handy.vijayaapardhu.dev";
 
 let status = null;
+/** Set when a manual Sync couldn't read the portal, so the UI can say so. */
+let refreshFailed = false;
+/** Set when attendance refreshed but the timetable capture didn't land. */
+let timetableRefreshFailed = false;
 
 async function load() {
   status = await chrome.runtime.sendMessage({ type: "GET_STATUS" });
@@ -51,8 +55,12 @@ function render() {
     </div>
 
     ${statusBar()}
+    ${refreshFailed ? `<div class="bar bad"><span>Couldn't read fresh data from Campus Connect. Sign in there and try again.</span></div>` : ""}
+    ${timetableRefreshFailed ? `<div class="bar bad"><span>Attendance updated, but the timetable couldn't be refreshed. Try Sync again.</span></div>` : ""}
 
     <div class="subjects">${subjects.map(subjectRow).join("")}</div>
+
+    ${changesSection(status?.attendanceChanges ?? [])}
 
     <button id="openBtn" type="button" class="primary">Open Handy</button>
     <p class="signin">Sign in with <b>${escapeHtml(snapshot.rollNumber ?? "")}</b></p>
@@ -172,9 +180,14 @@ async function sync() {
   const btn = document.getElementById("syncBtn");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "…";
+    btn.textContent = "Refreshing…";
   }
+  refreshFailed = false;
+  timetableRefreshFailed = false;
   status = await chrome.runtime.sendMessage({ type: "SYNC_NOW" });
+  refreshFailed = status?.refreshed === false;
+  timetableRefreshFailed =
+    status?.refreshed === true && status?.syncResult?.timetableRefreshed === false;
   render();
 }
 
@@ -188,6 +201,37 @@ function subjectRow(subject) {
       </div>
       <div class="subject-track"><div class="subject-fill" style="width:${pct}%"></div></div>
       <div class="subject-meta">${subject.attended}/${subject.held}</div>
+    </div>`;
+}
+
+function changesSection(changes) {
+  if (!changes.length) return "";
+  return `
+    <div class="changes">
+      <div class="changes-title">Recent changes · this browser</div>
+      ${changes.slice(0, 5).map(changeRow).join("")}
+    </div>`;
+}
+
+function changeRow(change) {
+  const name = change.subjectName || change.subjectCode || "Subject";
+  const deltas = [];
+  if (change.deltaAttended) {
+    deltas.push(`${change.deltaAttended > 0 ? "+" : ""}${change.deltaAttended} attended`);
+  }
+  if (change.deltaHeld) {
+    deltas.push(`${change.deltaHeld > 0 ? "+" : ""}${change.deltaHeld} held`);
+  }
+  return `
+    <div class="change">
+      <div class="change-top">
+        <span class="subject-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+        <span class="change-delta">${escapeHtml(deltas.join(", "))}</span>
+      </div>
+      <div class="change-meta">${change.previousAttended}/${change.previousHeld} &rarr;
+        ${change.attended}/${change.held} · ${escapeHtml(
+          relativeTime(change.capturedAt || change.recordedAt),
+        )}</div>
     </div>`;
 }
 

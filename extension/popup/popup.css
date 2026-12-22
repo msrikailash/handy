@@ -318,6 +318,47 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* --- Local attendance-change log ------------------------------------------ */
+
+.changes {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.changes-title {
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.change-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.change-delta {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.change-meta {
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- Actions -------------------------------------------------------------- */
 
 button {
