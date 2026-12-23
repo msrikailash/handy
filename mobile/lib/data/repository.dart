@@ -8,8 +8,7 @@ import '../models/class_content.dart';
 import '../models/models.dart';
 import '../models/timetable_entry.dart';
 
-/// Reads the record the desktop extension captured, and owns the one
-/// collection the student writes: tasks.
+/// Reads the current student's synced academic record and personal data.
 ///
 /// Everything here is scoped to the signed-in uid, matching firestore.rules —
 /// the phone has no privileged access, it's the same student account the web
@@ -21,6 +20,7 @@ class Repository {
   final FirebaseAuth _auth;
 
   String get _uid => _auth.currentUser!.uid;
+  String? get currentUid => _auth.currentUser?.uid;
 
   /// Accounts use synthetic `<roll>@handy.local` addresses — Firebase Auth has
   /// no notion of a roll number, so it's mapped the same way the web app and
@@ -39,47 +39,18 @@ class Repository {
     );
   }
 
-  /// Creates a Handy account for a student who has no account yet.
-  ///
-  /// Uses the same synthetic email and default password the web app and
-  /// extension use, so the student can later sign in from any client.
-  Future<void> createAccount(String rollNumber, String password) async {
-    final cred = await _auth.createUserWithEmailAndPassword(
-      email: emailForRoll(rollNumber),
-      password: password,
-    );
-    await _ensureStudentStub(cred.user!.uid, rollNumber);
-  }
-
-  /// Creates the minimal student stub the security rules require at create
-  /// time. Idempotent: if the doc already exists, this is a no-op.
-  Future<void> _ensureStudentStub(String uid, String rollNumber) async {
-    final ref = _db.collection('students').doc(uid);
-    final existing = await ref.get();
-    if (existing.exists) return;
-    final now = DateTime.now().toIso8601String();
-    await ref.set({
-      'id': uid,
-      'uid': uid,
-      'rollNumber': rollNumber,
-      'name': '',
-      'email': emailForRoll(rollNumber),
-      'department': '',
-      'course': '',
-      'year': 0,
-      'section': '',
-      'semesterId': '',
-      'collegeId': '',
-      'photoUrl': null,
-      'profileComplete': false,
-      'createdAt': now,
-      'updatedAt': now,
-    });
+  Future<bool> hasStudentProfile() async {
+    final profile = await _db.collection('students').doc(_uid).get();
+    return (profile.data()?['semesterId'] as String?)?.isNotEmpty ?? false;
   }
 
   Future<void> signOut() => _auth.signOut();
 
-  Stream<Student?> watchStudent() => _db.collection('students').doc(_uid).snapshots().map(
+  Stream<Student?> watchStudent() => _db
+      .collection('students')
+      .doc(_uid)
+      .snapshots()
+      .map(
         (snap) => snap.exists ? Student.fromMap(snap.id, snap.data()!) : null,
       );
 
@@ -117,13 +88,20 @@ class Repository {
         .collection('classGroupMembers')
         .where('uid', isEqualTo: _uid)
         .get();
-    return snap.docs.map((d) => d.data()['groupKey'] as String? ?? '').where((k) => k.isNotEmpty).toList();
+    return snap.docs
+        .map((d) => d.data()['groupKey'] as String? ?? '')
+        .where((k) => k.isNotEmpty)
+        .toList();
   }
 
   /// The group among [keys] that is this subject taught by this student's own
   /// lecturer. Matched on the suffix, since the last two parts of the key are
   /// exactly what separates two rooms taking the same subject.
-  static String? matchGroupKey(List<String> keys, String subjectCode, String facultyId) {
+  static String? matchGroupKey(
+    List<String> keys,
+    String subjectCode,
+    String facultyId,
+  ) {
     if (subjectCode.trim().isEmpty || facultyId.trim().isEmpty) return null;
     final suffix = '-${subjectCode.trim().toUpperCase()}-${facultyId.trim()}';
     for (final key in keys) {
@@ -141,8 +119,9 @@ class Repository {
         .collection('classNotes')
         .where('groupKey', isEqualTo: groupKey)
         .get();
-    final notes = snap.docs.map((d) => ClassNote.fromMap(d.id, d.data())).toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final notes =
+        snap.docs.map((d) => ClassNote.fromMap(d.id, d.data())).toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return notes;
   }
 
@@ -152,8 +131,11 @@ class Repository {
         .collection('announcements')
         .where('groupKey', isEqualTo: groupKey)
         .get();
-    final items = snap.docs.map((d) => AnnouncementSummary.fromMap(d.id, d.data())).toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final items =
+        snap.docs
+            .map((d) => AnnouncementSummary.fromMap(d.id, d.data()))
+            .toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return items;
   }
 
@@ -183,7 +165,9 @@ class Repository {
         .collection('timetableEntries')
         .where('timetableVersionId', isEqualTo: versionId)
         .get();
-    return entries.docs.map((d) => TimetableEntry.fromMap(d.id, d.data())).toList();
+    return entries.docs
+        .map((d) => TimetableEntry.fromMap(d.id, d.data()))
+        .toList();
   }
 
   Stream<List<Task>> watchTasks() => _db
@@ -191,8 +175,9 @@ class Repository {
       .where('studentId', isEqualTo: _uid)
       .snapshots()
       .map((snap) {
-        final tasks = snap.docs.map((d) => Task.fromMap(d.id, d.data())).toList()
-          ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+        final tasks =
+            snap.docs.map((d) => Task.fromMap(d.id, d.data())).toList()
+              ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
         return tasks;
       });
 
@@ -206,8 +191,9 @@ class Repository {
         .collection('leaveRequests')
         .where('studentId', isEqualTo: _uid)
         .get();
-    final requests = snap.docs.map((d) => LeaveRequest.fromMap(d.id, d.data())).toList()
-      ..sort((a, b) => b.submittedAt.compareTo(a.submittedAt));
+    final requests =
+        snap.docs.map((d) => LeaveRequest.fromMap(d.id, d.data())).toList()
+          ..sort((a, b) => b.submittedAt.compareTo(a.submittedAt));
     return requests;
   }
 
@@ -301,23 +287,36 @@ class Repository {
       if (title != null) 'title': title.trim(),
       if (notes != null) 'notes': notes.trim(),
       if (kind != null) 'kind': kind.name,
-      if (dueDate != null) 'dueDate': dueDate.toIso8601String().substring(0, 10),
+      if (dueDate != null)
+        'dueDate': dueDate.toIso8601String().substring(0, 10),
       // Null is a legitimate value for these two, so clearing needs its own
       // flag — an absent argument means "leave it alone".
-      if (clearDueTime) 'dueTime': null else if (dueTime != null) 'dueTime': dueTime,
-      if (clearSubject) 'subjectId': null else if (subjectId != null) 'subjectId': subjectId,
+      if (clearDueTime)
+        'dueTime': null
+      else if (dueTime != null)
+        'dueTime': dueTime,
+      if (clearSubject)
+        'subjectId': null
+      else if (subjectId != null)
+        'subjectId': subjectId,
       if (subtasks != null) 'subtasks': subtasks.map((s) => s.toMap()).toList(),
       if (repeat != null) 'repeat': repeat.name,
       // Both halves move together — a day without a time pins nothing.
-      if (clearAttachment) ...{'attachDay': null, 'attachTime': null, 'attachLabel': null}
-      else if (attachDay != null && attachTime != null) ...{
+      if (clearAttachment) ...{
+        'attachDay': null,
+        'attachTime': null,
+        'attachLabel': null,
+      } else if (attachDay != null && attachTime != null) ...{
         'attachDay': attachDay,
         'attachTime': attachTime,
         'attachLabel': attachLabel,
       },
       // Null is a legitimate value here — it means "follow the default" — so
       // clearing needs its own flag rather than an absent argument.
-      if (clearLeadDays) 'leadDays': null else if (leadDays != null) 'leadDays': leadDays,
+      if (clearLeadDays)
+        'leadDays': null
+      else if (leadDays != null)
+        'leadDays': leadDays,
       'updatedAt': DateTime.now().toIso8601String(),
     });
   }
@@ -356,7 +355,8 @@ class Repository {
 
   /// Months are added by calendar rather than by 30 days, so "every month on
   /// the 5th" stays on the 5th.
-  static DateTime nextOccurrence(DateTime from, TaskRepeat repeat) => switch (repeat) {
+  static DateTime nextOccurrence(DateTime from, TaskRepeat repeat) =>
+      switch (repeat) {
         TaskRepeat.daily => from.add(const Duration(days: 1)),
         TaskRepeat.weekly => from.add(const Duration(days: 7)),
         TaskRepeat.fortnightly => from.add(const Duration(days: 14)),
@@ -364,7 +364,8 @@ class Repository {
         TaskRepeat.none => from,
       };
 
-  Future<void> deleteTask(String taskId) => _db.collection('tasks').doc(taskId).delete();
+  Future<void> deleteTask(String taskId) =>
+      _db.collection('tasks').doc(taskId).delete();
 
   /// How many notifications the student has not opened.
   ///
@@ -394,9 +395,11 @@ class Repository {
       .collection('attendanceMarks')
       .where('studentId', isEqualTo: _uid)
       .snapshots()
-      .map((snap) => dedupeMarks(
-            snap.docs.map((d) => AttendanceMark.fromMap(d.id, d.data())).toList(),
-          ));
+      .map(
+        (snap) => dedupeMarks(
+          snap.docs.map((d) => AttendanceMark.fromMap(d.id, d.data())).toList(),
+        ),
+      );
 
   /// Records — or corrects — one class on one day.
   ///
@@ -413,13 +416,17 @@ class Repository {
   }) async {
     final day = date.toIso8601String().substring(0, 10);
     final marks = _db.collection('attendanceMarks');
-    final ref = marks.doc(AttendanceMark.idFor(_uid, subjectId, day, startTime));
+    final ref = marks.doc(
+      AttendanceMark.idFor(_uid, subjectId, day, startTime),
+    );
     // What older builds of this app wrote for the same class, before the id
     // scheme was corrected to match the web's. Removed alongside whatever we
     // are doing here — otherwise clearing a mark deletes the canonical
     // document, leaves the legacy one sitting there, and the mark reappears on
     // the next read as though the tap never happened.
-    final legacy = marks.doc(AttendanceMark.legacyIdFor(_uid, subjectId, day, startTime));
+    final legacy = marks.doc(
+      AttendanceMark.legacyIdFor(_uid, subjectId, day, startTime),
+    );
 
     if (status == null) {
       await Future.wait([ref.delete(), legacy.delete()]);
@@ -445,7 +452,8 @@ class Repository {
   /// Lets the server decide whether to interrupt this student on a sync. Kept
   /// on the student document because the server cannot read a phone's
   /// preferences.
-  Future<void> setNotifyNewData(bool on) => _db.collection('students').doc(_uid).update({
+  Future<void> setNotifyNewData(bool on) =>
+      _db.collection('students').doc(_uid).update({
         'notifyNewData': on,
         'updatedAt': DateTime.now().toIso8601String(),
       });
@@ -456,7 +464,10 @@ class Repository {
   /// Ordered here rather than in the query so the collection needs no index,
   /// and so an entry with a missing `order` sinks rather than disappearing.
   Future<List<Faq>> faqs() async {
-    final snap = await _db.collection('faqs').where('active', isEqualTo: true).get();
+    final snap = await _db
+        .collection('faqs')
+        .where('active', isEqualTo: true)
+        .get();
     final rows = snap.docs.map((d) => Faq.fromMap(d.id, d.data())).toList()
       ..sort((a, b) => a.order.compareTo(b.order));
     return rows;

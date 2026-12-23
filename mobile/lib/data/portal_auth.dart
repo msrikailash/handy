@@ -8,10 +8,12 @@ import '../logic/campus.dart';
 
 /// Signing in by proving you can sign in to your own college portal.
 ///
-/// AEC and ACET have no captcha, so Handy's server logs in as the student,
-/// reads their attendance, and hands back a Firebase custom token. That portal
-/// login *is* the identity check — there is no separate Handy password to
-/// remember, and the account is created the first time it succeeds.
+/// AEC, ACET and AGBS have no captcha, so Handy's server logs in as the
+/// student, reads their attendance, imports it into their Handy account, and
+/// hands back a Firebase custom token. That portal login *is* the identity
+/// check — there is no separate Handy password to remember, and the account is
+/// created the first time it succeeds. (AUS needs the Cloudflare challenge
+/// solved on the device, so [AusSync] does the same job inside a WebView.)
 ///
 /// ## Where the password lives
 ///
@@ -33,11 +35,11 @@ import '../logic/campus.dart';
 /// being retried.
 class PortalAuth {
   PortalAuth({http.Client? client, FlutterSecureStorage? storage})
-      : _client = client ?? http.Client(),
-        // Defaults are what we want on Android now: the plugin moved off
-        // Jetpack Security (deprecated by Google) to its own ciphers, and the
-        // old encryptedSharedPreferences flag is ignored.
-        _storage = storage ?? const FlutterSecureStorage();
+    : _client = client ?? http.Client(),
+      // Defaults are what we want on Android now: the plugin moved off
+      // Jetpack Security (deprecated by Google) to its own ciphers, and the
+      // old encryptedSharedPreferences flag is ignored.
+      _storage = storage ?? const FlutterSecureStorage();
 
   final http.Client _client;
   final FlutterSecureStorage _storage;
@@ -55,12 +57,23 @@ class PortalAuth {
     required Campus campus,
     bool remember = true,
   }) async {
-    final token = await _verify(rollNumber: rollNumber, password: password, campus: campus);
+    final token = await _verify(
+      rollNumber: rollNumber,
+      password: password,
+      campus: campus,
+    );
     await FirebaseAuth.instance.signInWithCustomToken(token);
     if (remember) {
       await _storage.write(key: _rollKey, value: rollNumber);
       await _storage.write(key: _passwordKey, value: password);
       await _storage.write(key: _campusKey, value: campus.wire);
+      // /api/verify already scraped and imported the snapshot before minting
+      // the token, so this sign-in is a sync: opening Home right after must
+      // not immediately re-scrape the same pages.
+      await _storage.write(
+        key: _lastSyncKey,
+        value: DateTime.now().toIso8601String(),
+      );
     }
   }
 
@@ -97,7 +110,8 @@ class PortalAuth {
     if (at.difference(last) >= _minGap) return true;
 
     // The day finished between the last sync and now.
-    final sameDay = last.year == at.year && last.month == at.month && last.day == at.day;
+    final sameDay =
+        last.year == at.year && last.month == at.month && last.day == at.day;
     return sameDay && last.hour < dayCompleteHour && at.hour >= dayCompleteHour;
   }
 
@@ -119,7 +133,10 @@ class PortalAuth {
 
     try {
       await _verify(rollNumber: roll, password: password, campus: campus);
-      await _storage.write(key: _lastSyncKey, value: DateTime.now().toIso8601String());
+      await _storage.write(
+        key: _lastSyncKey,
+        value: DateTime.now().toIso8601String(),
+      );
       return true;
     } on PortalAuthException catch (error) {
       if (error.code == 'invalid_credentials') await forget();
@@ -165,12 +182,16 @@ class PortalAuth {
           // because a spinner that never resolves is worse than an error.
           .timeout(const Duration(seconds: 45));
     } catch (_) {
-      throw PortalAuthException('network', 'Could not reach Handy. Check your connection.');
+      throw PortalAuthException(
+        'network',
+        'Could not reach Handy. Check your connection.',
+      );
     }
 
     if (response.statusCode != 200) {
       final body = _decode(response.body);
-      final code = (body?['error'] as String?) ?? _codeForStatus(response.statusCode);
+      final code =
+          (body?['error'] as String?) ?? _codeForStatus(response.statusCode);
       throw PortalAuthException(code, _messages[code] ?? _fallback);
     }
 
@@ -191,26 +212,31 @@ class PortalAuth {
   }
 
   static String _codeForStatus(int status) => switch (status) {
-        401 => 'invalid_credentials',
-        403 => 'campus_locked',
-        409 => 'use_extension',
-        429 => 'rate_limited',
-        502 => 'portal_returned_nothing',
-        _ => 'portal_failed',
-      };
+    401 => 'invalid_credentials',
+    403 => 'campus_locked',
+    409 => 'use_extension',
+    429 => 'rate_limited',
+    502 => 'portal_returned_nothing',
+    _ => 'portal_failed',
+  };
 
-  static const _fallback = 'Something went wrong reaching the college portal. Try again shortly.';
+  static const _fallback =
+      'Something went wrong reaching the college portal. Try again shortly.';
 
   static const _messages = <String, String>{
     'invalid_credentials':
         'That roll number and portal password did not work. This is your college portal password, not a Handy one.',
-    'campus_locked': 'Your campus is switched off for maintenance. Try again shortly.',
+    'campus_locked':
+        'Your campus is switched off for maintenance. Try again shortly.',
     'use_extension':
-        'Aditya University accounts sync through the Handy browser extension on a laptop, which never needs your college password.',
+        'Aditya University signs in inside the Handy app on the phone. Use '
+        'Campus Connect sign-in in the app instead.',
     'portal_returned_nothing':
         'Signed in, but the college portal sent nothing back. That is usually temporary — try again in a minute.',
-    'rate_limited': 'Too many attempts. Wait a few minutes before trying again.',
-    'unsupported_campus': 'Handy does not recognise that roll number\'s campus yet.',
+    'rate_limited':
+        'Too many attempts. Wait a few minutes before trying again.',
+    'unsupported_campus':
+        'Handy does not recognise that roll number\'s campus yet.',
   };
 }
 

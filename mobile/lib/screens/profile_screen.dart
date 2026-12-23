@@ -44,234 +44,260 @@ class ProfileScreen extends StatelessWidget {
       body: ListenableBuilder(
         listenable: settings,
         builder: (context, _) => CustomScrollView(
-        slivers: [
-          SliverAppBar.large(title: const Text('Profile'), expandedHeight: 120),
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 36),
-            sliver: SliverList.list(
-              children: [
-                _IdentityCard(student: student),
-                const SizedBox(height: 12),
+          slivers: [
+            SliverAppBar.large(
+              title: const Text('Profile'),
+              expandedHeight: 120,
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 36),
+              sliver: SliverList.list(
+                children: [
+                  _IdentityCard(student: student),
+                  const SizedBox(height: 12),
 
-                // The semester in three numbers. This is the only place in the
-                // app that totals attendance across every subject, and it is
-                // the number a student quotes when someone asks how they're
-                // doing.
-                Row(
-                  children: [
-                    // Two decimals, matching the portal and every other
-                    // percentage in the app. One decimal rounded 70.38 to
-                    // 70.4, which reads as a different number from the one on
-                    // the home screen and invites the question of which is
-                    // right.
-                    _Stat(
-                      value: percent == null ? '—' : '${percent.toStringAsFixed(2)}%',
-                      label: 'Attendance',
-                      colour: statusColour(percent),
+                  // The semester in three numbers. This is the only place in the
+                  // app that totals attendance across every subject, and it is
+                  // the number a student quotes when someone asks how they're
+                  // doing.
+                  Row(
+                    children: [
+                      // Two decimals, matching the portal and every other
+                      // percentage in the app. One decimal rounded 70.38 to
+                      // 70.4, which reads as a different number from the one on
+                      // the home screen and invites the question of which is
+                      // right.
+                      _Stat(
+                        value: percent == null
+                            ? '—'
+                            : '${percent.toStringAsFixed(2)}%',
+                        label: 'Attendance',
+                        colour: statusColour(percent),
+                      ),
+                      const SizedBox(width: 10),
+                      _Stat(
+                        value: '${state.subjects.length}',
+                        label: 'Subjects',
+                      ),
+                      const SizedBox(width: 10),
+                      _Stat(value: '$weekly', label: 'Periods a week'),
+                    ],
+                  ),
+
+                  const SizedBox(height: 22),
+                  const _Label('Academic record'),
+                  const SizedBox(height: 10),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Column(
+                        children: [
+                          DetailRow(label: 'Course', value: student?.course),
+                          DetailRow(
+                            label: 'Branch',
+                            value: student?.department,
+                          ),
+                          DetailRow(
+                            label: 'Year',
+                            value: student?.year == null
+                                ? null
+                                : 'Year ${student!.year}',
+                          ),
+                          DetailRow(label: 'Section', value: student?.section),
+                          DetailRow(
+                            label: 'Classes held',
+                            value: held == 0
+                                ? null
+                                : '$attended of $held attended',
+                          ),
+                          DetailRow(
+                            label: 'Below ${SubjectsScreen.target.toInt()}%',
+                            value: _atRisk(state),
+                            last: true,
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 10),
-                    _Stat(value: '${state.subjects.length}', label: 'Subjects'),
-                    const SizedBox(width: 10),
-                    _Stat(value: '$weekly', label: 'Periods a week'),
-                  ],
-                ),
+                  ),
 
-                const SizedBox(height: 22),
-                const _Label('Academic record'),
-                const SizedBox(height: 10),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                  const SizedBox(height: 26),
+                  const _Label('Account'),
+                  const SizedBox(height: 10),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
                     child: Column(
                       children: [
-                        DetailRow(label: 'Course', value: student?.course),
-                        DetailRow(label: 'Branch', value: student?.department),
-                        DetailRow(
-                          label: 'Year',
-                          value: student?.year == null ? null : 'Year ${student!.year}',
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedUser,
+                          label: 'Personal Information',
+                          detail: 'View and edit your details',
+                          onTap: () =>
+                              _push(context, const PersonalInformationScreen()),
                         ),
-                        DetailRow(label: 'Section', value: student?.section),
-                        DetailRow(
-                          label: 'Classes held',
-                          value: held == 0 ? null : '$attended of $held attended',
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedMortarboard01,
+                          label: 'Academic Information',
+                          detail: 'Course, Year, Department',
+                          onTap: () =>
+                              _push(context, const AcademicInformationScreen()),
                         ),
-                        DetailRow(
-                          label: 'Below ${SubjectsScreen.target.toInt()}%',
-                          value: _atRisk(state),
-                          last: true,
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedCalendar03,
+                          label: 'Attendance History',
+                          detail: 'Every class you have marked',
+                          onTap: () =>
+                              _push(context, const AttendanceHistoryScreen()),
+                        ),
+                        // Only for a timetable that carries a Technical Hour:
+                        // CodeForge is Maya's skills-hour platform, and offering
+                        // it to a student whose course has none is offering a
+                        // login they do not have. Same gate as ProfilePage.tsx.
+                        if (state.entries.any(
+                          (e) => e.type == 'technical',
+                        )) ...[
+                          const _Rule(),
+                          _ActionRow(
+                            icon: HugeIcons.strokeRoundedCode,
+                            label: 'CodeForge Attendance',
+                            detail:
+                                'CodeForge and skills-hour sessions from Maya',
+                            onTap: () =>
+                                _push(context, const HubAttendanceScreen()),
+                          ),
+                        ],
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedTarget02,
+                          label: 'Attendance Planner',
+                          detail: 'What it would take to reach your target',
+                          onTap: () =>
+                              _push(context, const AttendancePlannerScreen()),
+                        ),
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedCoffee02,
+                          label: 'Leaves',
+                          detail: 'Request a day off, and what one would cost',
+                          onTap: () => _push(context, const LeavesScreen()),
+                        ),
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedNotification01,
+                          label: 'Notifications',
+                          detail: state.unreadNotifications == 0
+                              ? 'What Handy has told you, and what it may tell you'
+                              : '${state.unreadNotifications} unread',
+                          badge: state.unreadNotifications,
+                          onTap: () =>
+                              _push(context, const NotificationsInboxScreen()),
+                        ),
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedSquareLock01,
+                          label: 'Change Password',
+                          detail: 'Handy has no reset email — change it here',
+                          onTap: () =>
+                              _push(context, const ChangePasswordScreen()),
                         ),
                       ],
                     ),
                   ),
-                ),
 
-                const SizedBox(height: 26),
-                const _Label('Account'),
-                const SizedBox(height: 10),
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedUser,
-                        label: 'Personal Information',
-                        detail: 'View and edit your details',
-                        onTap: () => _push(context, const PersonalInformationScreen()),
-                      ),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedMortarboard01,
-                        label: 'Academic Information',
-                        detail: 'Course, Year, Department',
-                        onTap: () => _push(context, const AcademicInformationScreen()),
-                      ),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedCalendar03,
-                        label: 'Attendance History',
-                        detail: 'Every class you have marked',
-                        onTap: () => _push(context, const AttendanceHistoryScreen()),
-                      ),
-                      // Only for a timetable that carries a Technical Hour:
-                      // CodeForge is Maya's skills-hour platform, and offering
-                      // it to a student whose course has none is offering a
-                      // login they do not have. Same gate as ProfilePage.tsx.
-                      if (state.entries.any((e) => e.type == 'technical')) ...[
+                  const SizedBox(height: 22),
+                  const _Label('Preferences'),
+                  const SizedBox(height: 10),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        // The switch is the control and the caption is the state,
+                        // so a student can tell what "off" means here — with
+                        // System selected it does not mean "light".
+                        // Three states, not a switch.
+                        //
+                        // This was a Dark Mode toggle whose "off" meant System.
+                        // On a phone already in dark mode that still renders
+                        // dark, so turning it off changed nothing visible and
+                        // the control looked broken — it could not reach Light
+                        // at all. The setting has always had three values; the
+                        // control now says so.
+                        const _AppearancePicker(),
                         const _Rule(),
                         _ActionRow(
-                          icon: HugeIcons.strokeRoundedCode,
-                          label: 'CodeForge Attendance',
-                          detail: 'CodeForge and skills-hour sessions from Maya',
-                          onTap: () => _push(context, const HubAttendanceScreen()),
+                          icon: HugeIcons.strokeRoundedSettings02,
+                          label: 'All settings',
+                          detail: 'Accent colour, theme, widgets',
+                          onTap: () => _push(context, const SettingsScreen()),
                         ),
                       ],
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedTarget02,
-                        label: 'Attendance Planner',
-                        detail: 'What it would take to reach your target',
-                        onTap: () => _push(context, const AttendancePlannerScreen()),
-                      ),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedCoffee02,
-                        label: 'Leaves',
-                        detail: 'Request a day off, and what one would cost',
-                        onTap: () => _push(context, const LeavesScreen()),
-                      ),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedNotification01,
-                        label: 'Notifications',
-                        detail: state.unreadNotifications == 0
-                            ? 'What Handy has told you, and what it may tell you'
-                            : '${state.unreadNotifications} unread',
-                        badge: state.unreadNotifications,
-                        onTap: () => _push(context, const NotificationsInboxScreen()),
-                      ),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedSquareLock01,
-                        label: 'Change Password',
-                        detail: 'Handy has no reset email — change it here',
-                        onTap: () => _push(context, const ChangePasswordScreen()),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
 
-                const SizedBox(height: 22),
-                const _Label('Preferences'),
-                const SizedBox(height: 10),
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      // The switch is the control and the caption is the state,
-                      // so a student can tell what "off" means here — with
-                      // System selected it does not mean "light".
-                      // Three states, not a switch.
-                      //
-                      // This was a Dark Mode toggle whose "off" meant System.
-                      // On a phone already in dark mode that still renders
-                      // dark, so turning it off changed nothing visible and
-                      // the control looked broken — it could not reach Light
-                      // at all. The setting has always had three values; the
-                      // control now says so.
-                      const _AppearancePicker(),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedSettings02,
-                        label: 'All settings',
-                        detail: 'Accent colour, theme, widgets',
-                        onTap: () => _push(context, const SettingsScreen()),
-                      ),
-                    ],
+                  const SizedBox(height: 22),
+                  const _Label('Support & more'),
+                  const SizedBox(height: 10),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedPieChart,
+                          label: 'How Handy works',
+                          detail:
+                              'The intro, including where the data comes from',
+                          onTap: () => _push(context, const OnboardingScreen()),
+                        ),
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedHelpCircle,
+                          label: 'Help & FAQ',
+                          detail: 'Get help and find answers',
+                          onTap: () => _push(context, const FaqScreen()),
+                        ),
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedMail01,
+                          label: 'Feedback',
+                          detail: 'Share your feedback with us',
+                          onTap: () => _push(context, const FeedbackScreen()),
+                        ),
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedInformationCircle,
+                          label: 'About Handy',
+                          detail: 'Version $handyVersion',
+                          onTap: () => _push(context, const AboutScreen()),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
 
-                const SizedBox(height: 22),
-                const _Label('Support & more'),
-                const SizedBox(height: 10),
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedPieChart,
-                        label: 'How Handy works',
-                        detail: 'The intro, including where the data comes from',
-                        onTap: () => _push(context, const OnboardingScreen(asTour: true)),
-                      ),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedHelpCircle,
-                        label: 'Help & FAQ',
-                        detail: 'Get help and find answers',
-                        onTap: () => _push(context, const FaqScreen()),
-                      ),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedMail01,
-                        label: 'Feedback',
-                        detail: 'Share your feedback with us',
-                        onTap: () => _push(context, const FeedbackScreen()),
-                      ),
-                      const _Rule(),
-                      _ActionRow(
-                        icon: HugeIcons.strokeRoundedInformationCircle,
-                        label: 'About Handy',
-                        detail: 'Version $handyVersion',
-                        onTap: () => _push(context, const AboutScreen()),
-                      ),
-                    ],
+                  const SizedBox(height: 22),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: _ActionRow(
+                      icon: HugeIcons.strokeRoundedLogout01,
+                      label: 'Log Out',
+                      colour: HandyColors.bad,
+                      onTap: () => _confirmSignOut(context),
+                    ),
                   ),
-                ),
 
-                const SizedBox(height: 22),
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: _ActionRow(
-                    icon: HugeIcons.strokeRoundedLogout01,
-                    label: 'Log Out',
-                    colour: HandyColors.bad,
-                    onTap: () => _confirmSignOut(context),
+                  const SizedBox(height: 20),
+                  Center(
+                    child: Text(
+                      // No password here: it may have been changed in Settings,
+                      // and printing a stale one is worse than printing none.
+                      'Signed in as ${student?.rollNumber ?? ''}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
                   ),
-                ),
-
-                const SizedBox(height: 20),
-                Center(
-                  child: Text(
-                    // No password here: it may have been changed in Settings,
-                    // and printing a stale one is worse than printing none.
-                    'Signed in as ${student?.rollNumber ?? ''}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
         ),
       ),
     );
@@ -302,7 +328,9 @@ class ProfileScreen extends StatelessWidget {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Sign out?'),
-        content: const Text('Your data stays synced — you can sign back in with your roll number.'),
+        content: const Text(
+          'Your data stays synced — you can sign back in with your roll number.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
@@ -339,7 +367,9 @@ class _IdentityCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final official = student?.name.isNotEmpty == true ? student!.name : 'Student';
+    final official = student?.name.isNotEmpty == true
+        ? student!.name
+        : 'Student';
     final preferred = settings.preferredName;
 
     return Container(
@@ -482,7 +512,10 @@ class _ActionRow extends StatelessWidget {
                 children: [
                   Text(
                     label,
-                    style: TextStyle(fontWeight: FontWeight.w600, color: colour),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: colour,
+                    ),
                   ),
                   if (detail != null) ...[
                     const SizedBox(height: 2),
@@ -509,7 +542,8 @@ class _ActionRow extends StatelessWidget {
               ),
               const SizedBox(width: 10),
             ],
-            if (colour == null) AppIcon(HugeIcons.strokeRoundedArrowRight01, size: 20),
+            if (colour == null)
+              AppIcon(HugeIcons.strokeRoundedArrowRight01, size: 20),
           ],
         ),
       ),
@@ -538,8 +572,10 @@ class _AppearancePicker extends StatelessWidget {
               AppIcon(HugeIcons.strokeRoundedMoon02, size: 19),
               const SizedBox(width: 14),
               Expanded(
-                child: Text('Appearance',
-                    style: Theme.of(context).textTheme.titleMedium),
+                child: Text(
+                  'Appearance',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
               ),
             ],
           ),
@@ -581,10 +617,10 @@ class _ThemeSwatch extends StatelessWidget {
   static const _lightCard = Color(0xFFFFFFFF);
 
   String get _label => switch (mode) {
-        ThemeMode.system => 'System',
-        ThemeMode.light => 'Light',
-        ThemeMode.dark => 'Dark',
-      };
+    ThemeMode.system => 'System',
+    ThemeMode.light => 'Light',
+    ThemeMode.dark => 'Dark',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -610,20 +646,36 @@ class _ThemeSwatch extends StatelessWidget {
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
               child: switch (mode) {
-                ThemeMode.light => _Mock(bg: _lightBg, card: _lightCard, accent: accent),
-                ThemeMode.dark => _Mock(bg: _darkBg, card: _darkCard, accent: accent),
+                ThemeMode.light => _Mock(
+                  bg: _lightBg,
+                  card: _lightCard,
+                  accent: accent,
+                ),
+                ThemeMode.dark => _Mock(
+                  bg: _darkBg,
+                  card: _darkCard,
+                  accent: accent,
+                ),
                 // Both, because that is what "system" means — and a single
                 // neutral square would say nothing at all.
                 ThemeMode.system => Row(
-                    children: [
-                      Expanded(
-                        child: _Mock(bg: _lightBg, card: _lightCard, accent: accent),
+                  children: [
+                    Expanded(
+                      child: _Mock(
+                        bg: _lightBg,
+                        card: _lightCard,
+                        accent: accent,
                       ),
-                      Expanded(
-                        child: _Mock(bg: _darkBg, card: _darkCard, accent: accent),
+                    ),
+                    Expanded(
+                      child: _Mock(
+                        bg: _darkBg,
+                        card: _darkCard,
+                        accent: accent,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
+                ),
               },
             ),
           ),
@@ -643,7 +695,9 @@ class _ThemeSwatch extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected ? accent : Theme.of(context).textTheme.bodySmall?.color,
+                    color: selected
+                        ? accent
+                        : Theme.of(context).textTheme.bodySmall?.color,
                   ),
                 ),
               ),

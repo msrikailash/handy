@@ -33,33 +33,33 @@ enum Campus { aus, aec, acet, agbs }
 extension CampusName on Campus {
   /// What /api/verify expects in its `campus` field.
   String get wire => switch (this) {
-        Campus.aus => 'AUS',
-        Campus.aec => 'AEC',
-        Campus.acet => 'ACET',
-        Campus.agbs => 'AGBS',
-      };
+    Campus.aus => 'AUS',
+    Campus.aec => 'AEC',
+    Campus.acet => 'ACET',
+    Campus.agbs => 'AGBS',
+  };
 
   String get label => switch (this) {
-        Campus.aus => 'Aditya University',
-        Campus.aec => 'AEC',
-        Campus.acet => 'ACET',
-        Campus.agbs => 'AGBS',
-      };
+    Campus.aus => 'Aditya University',
+    Campus.aec => 'AEC',
+    Campus.acet => 'ACET',
+    Campus.agbs => 'AGBS',
+  };
 
-  /// Whether Handy can sign in to this portal server-side.
+  /// Whether Handy can sign in to this portal server-side through /api/verify.
   ///
-  /// AUS cannot: its portal enforces a domain-locked Cloudflare Turnstile, so
-  /// those students use the browser extension and never type a college
-  /// password. The others do, and that login is the identity check.
+  /// AUS cannot: its portal enforces a domain-locked Cloudflare Turnstile that
+  /// no server can pass, so those students sign in on the phone instead
+  /// ([usesWebViewLogin]). The others do, and that login is the identity check.
   bool get usesPortalLogin =>
       this == Campus.aec || this == Campus.acet || this == Campus.agbs;
 
-  /// Whether Handy signs this campus in on the phone itself, inside a headless
-  /// WebView that outlasts the portal's Turnstile.
+  /// Whether Handy signs this campus in on the phone itself, inside a WebView
+  /// that outlasts the portal's Turnstile.
   ///
-  /// AUS again — the one campus [usesPortalLogin] excludes. The extension was
-  /// the only way through for them; a WebView is a real browser engine too,
-  /// so it passes the same challenge and removes the laptop step entirely.
+  /// AUS again — the one campus [usesPortalLogin] excludes. The WebView is a
+  /// real browser engine, so it passes the same challenge on the phone and
+  /// removes the laptop extension step entirely.
   bool get usesWebViewLogin => this == Campus.aus;
 }
 
@@ -104,10 +104,10 @@ Campus? detectCampus(String rollNumber) {
 /// straight to the portal password prompt instead of asking, so there is no
 /// AGBS button anywhere.
 ///
-/// It never fires for an AUS-shaped roll. AUS signs in through the extension
-/// with no portal password, so sending one of those students to a portal login
-/// would be both wrong and a dead end — better to fall through to the campus
-/// question than to guess AGBS.
+/// It never fires for an AUS-shaped roll. AUS signs in on the phone's WebView,
+/// so sending one of those students to a portal login would be both wrong and
+/// a dead end — better to fall through to the campus question than to guess
+/// AGBS.
 Campus? fallbackCampus(String rollNumber) {
   final roll = rollNumber.trim().toUpperCase();
   if (roll.length < 8) return null;

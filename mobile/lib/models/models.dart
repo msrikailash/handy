@@ -1,7 +1,6 @@
 /// Firestore document shapes, mirroring src/types/*.ts in the web app.
 ///
-/// The phone only ever reads these — capture and import happen on the desktop
-/// extension — with the single exception of tasks, which the student authors.
+/// Student records can be imported by the phone or the shared sync service.
 library;
 
 class Student {
@@ -38,19 +37,19 @@ class Student {
   final String? updatedAt;
 
   factory Student.fromMap(String id, Map<String, dynamic> d) => Student(
-        id: id,
-        rollNumber: d['rollNumber'] as String? ?? '',
-        name: d['name'] as String? ?? '',
-        department: d['department'] as String? ?? '',
-        course: d['course'] as String? ?? '',
-        year: (d['year'] as num?)?.toInt() ?? 0,
-        section: d['section'] as String? ?? '',
-        semesterId: d['semesterId'] as String? ?? '',
-        collegeId: d['collegeId'] as String? ?? '',
-        photoUrl: d['photoUrl'] as String?,
-        profileComplete: d['profileComplete'] as bool? ?? false,
-        updatedAt: d['updatedAt'] as String?,
-      );
+    id: id,
+    rollNumber: d['rollNumber'] as String? ?? '',
+    name: d['name'] as String? ?? '',
+    department: d['department'] as String? ?? '',
+    course: d['course'] as String? ?? '',
+    year: (d['year'] as num?)?.toInt() ?? 0,
+    section: d['section'] as String? ?? '',
+    semesterId: d['semesterId'] as String? ?? '',
+    collegeId: d['collegeId'] as String? ?? '',
+    photoUrl: d['photoUrl'] as String?,
+    profileComplete: d['profileComplete'] as bool? ?? false,
+    updatedAt: d['updatedAt'] as String?,
+  );
 }
 
 class Subject {
@@ -82,15 +81,15 @@ class Subject {
   final String portalCode;
 
   factory Subject.fromMap(String id, Map<String, dynamic> d) => Subject(
-        id: id,
-        code: d['code'] as String? ?? '',
-        name: d['name'] as String? ?? '',
-        shortName: d['shortName'] as String? ?? '',
-        facultyName: d['facultyName'] as String? ?? '',
-        facultyId: d['facultyId'] as String? ?? '',
-        targetAttendance: (d['targetAttendance'] as num?)?.toDouble(),
-        portalCode: d['portalCode'] as String? ?? '',
-      );
+    id: id,
+    code: d['code'] as String? ?? '',
+    name: d['name'] as String? ?? '',
+    shortName: d['shortName'] as String? ?? '',
+    facultyName: d['facultyName'] as String? ?? '',
+    facultyId: d['facultyId'] as String? ?? '',
+    targetAttendance: (d['targetAttendance'] as num?)?.toDouble(),
+    portalCode: d['portalCode'] as String? ?? '',
+  );
 
   /// Returns a display string like "2501UC13-Employability Skills - II",
   /// combining the portal subject code with the full name.  Falls back to
@@ -112,13 +111,18 @@ class Subject {
 /// Running totals per subject. The portal publishes only these — never which
 /// individual days were attended.
 class AttendanceSummary {
-  const AttendanceSummary({required this.subjectId, required this.attended, required this.held});
+  const AttendanceSummary({
+    required this.subjectId,
+    required this.attended,
+    required this.held,
+  });
 
   final String subjectId;
   final int attended;
   final int held;
 
-  factory AttendanceSummary.fromMap(Map<String, dynamic> d) => AttendanceSummary(
+  factory AttendanceSummary.fromMap(Map<String, dynamic> d) =>
+      AttendanceSummary(
         subjectId: d['subjectId'] as String? ?? '',
         attended: (d['attended'] as num?)?.toInt() ?? 0,
         held: (d['held'] as num?)?.toInt() ?? 0,
@@ -164,9 +168,9 @@ class Subtask {
   Map<String, dynamic> toMap() => {'title': title, 'done': done};
 
   factory Subtask.fromMap(Map<String, dynamic> d) => Subtask(
-        title: d['title'] as String? ?? '',
-        done: d['done'] as bool? ?? false,
-      );
+    title: d['title'] as String? ?? '',
+    done: d['done'] as bool? ?? false,
+  );
 }
 
 /// The one thing the student authors rather than the portal.
@@ -235,32 +239,32 @@ class Task {
   int get subtasksDone => subtasks.where((s) => s.done).length;
 
   factory Task.fromMap(String id, Map<String, dynamic> d) => Task(
-        id: id,
-        title: d['title'] as String? ?? '',
-        notes: d['notes'] as String? ?? '',
-        kind: TaskKind.values.firstWhere(
-          (k) => k.name == d['kind'],
-          orElse: () => TaskKind.other,
-        ),
-        dueDate: DateTime.parse(d['dueDate'] as String? ?? '1970-01-01'),
-        dueTime: d['dueTime'] as String?,
-        subjectId: d['subjectId'] as String?,
-        done: d['done'] as bool? ?? false,
-        // Both are additive: documents written before these existed, and
-        // documents written by the web app, simply have neither.
-        subtasks: ((d['subtasks'] as List<dynamic>?) ?? [])
-            .map((s) => Subtask.fromMap(Map<String, dynamic>.from(s as Map)))
-            .toList(),
-        repeat: TaskRepeat.values.firstWhere(
-          (r) => r.name == d['repeat'],
-          orElse: () => TaskRepeat.none,
-        ),
-        attachDay: (d['attachDay'] as num?)?.toInt(),
-        attachTime: d['attachTime'] as String?,
-        attachLabel: d['attachLabel'] as String?,
-        leadDays: (d['leadDays'] as num?)?.toInt(),
-        completedAt: d['completedAt'] as String?,
-      );
+    id: id,
+    title: d['title'] as String? ?? '',
+    notes: d['notes'] as String? ?? '',
+    kind: TaskKind.values.firstWhere(
+      (k) => k.name == d['kind'],
+      orElse: () => TaskKind.other,
+    ),
+    dueDate: DateTime.parse(d['dueDate'] as String? ?? '1970-01-01'),
+    dueTime: d['dueTime'] as String?,
+    subjectId: d['subjectId'] as String?,
+    done: d['done'] as bool? ?? false,
+    // Both are additive: documents written before these existed, and
+    // documents written by the web app, simply have neither.
+    subtasks: ((d['subtasks'] as List<dynamic>?) ?? [])
+        .map((s) => Subtask.fromMap(Map<String, dynamic>.from(s as Map)))
+        .toList(),
+    repeat: TaskRepeat.values.firstWhere(
+      (r) => r.name == d['repeat'],
+      orElse: () => TaskRepeat.none,
+    ),
+    attachDay: (d['attachDay'] as num?)?.toInt(),
+    attachTime: d['attachTime'] as String?,
+    attachLabel: d['attachLabel'] as String?,
+    leadDays: (d['leadDays'] as num?)?.toInt(),
+    completedAt: d['completedAt'] as String?,
+  );
 }
 
 /// One help entry, maintained in Firestore rather than shipped in the binary:
@@ -281,13 +285,13 @@ class Faq {
   final int order;
 
   factory Faq.fromMap(String id, Map<String, dynamic> d) => Faq(
-        id: id,
-        category: d['category'] as String? ?? 'General',
-        question: d['question'] as String? ?? '',
-        answer: d['answer'] as String? ?? '',
-        // Missing order sinks to the bottom rather than jumping to the top.
-        order: (d['order'] as num?)?.toInt() ?? 9999,
-      );
+    id: id,
+    category: d['category'] as String? ?? 'General',
+    question: d['question'] as String? ?? '',
+    answer: d['answer'] as String? ?? '',
+    // Missing order sinks to the bottom rather than jumping to the top.
+    order: (d['order'] as num?)?.toInt() ?? 9999,
+  );
 }
 
 /// What a student says about one class on one day.
@@ -300,6 +304,7 @@ class Faq {
 enum MarkStatus {
   present('Present'),
   absent('Missed'),
+
   /// Held on the timetable but didn't happen. Counts as neither attended nor
   /// held, which is the whole reason it needs a state of its own — recording a
   /// cancelled class as "missed" would quietly damage your own projection.
@@ -355,8 +360,12 @@ class AttendanceMark {
   /// hyphens, so the old form could not be told apart from a subject id with a
   /// hyphen in it. Nothing parses these, but a scheme that cannot be read back
   /// is a scheme nobody can debug.
-  static String idFor(String uid, String subjectId, String date, String startTime) =>
-      '${uid}_${subjectId}_${date}_$startTime';
+  static String idFor(
+    String uid,
+    String subjectId,
+    String date,
+    String startTime,
+  ) => '${uid}_${subjectId}_${date}_$startTime';
 
   /// What this app wrote before [idFor] was corrected.
   ///
@@ -364,10 +373,15 @@ class AttendanceMark {
   /// one. Without that, clearing a mark made before the fix would delete the
   /// canonical id, leave the legacy one untouched, and the mark would come
   /// straight back on the next read.
-  static String legacyIdFor(String uid, String subjectId, String date, String startTime) =>
-      '$uid-$subjectId-$date-${startTime.replaceAll(':', '')}';
+  static String legacyIdFor(
+    String uid,
+    String subjectId,
+    String date,
+    String startTime,
+  ) => '$uid-$subjectId-$date-${startTime.replaceAll(':', '')}';
 
-  factory AttendanceMark.fromMap(String id, Map<String, dynamic> d) => AttendanceMark(
+  factory AttendanceMark.fromMap(String id, Map<String, dynamic> d) =>
+      AttendanceMark(
         id: id,
         subjectId: d['subjectId'] as String? ?? '',
         date: d['date'] as String? ?? '',
@@ -410,15 +424,17 @@ class CollegeConfig {
   );
 
   factory CollegeConfig.fromMap(Map<String, dynamic> d) => CollegeConfig(
-        minimumAttendancePercentage:
-            (d['minimumAttendancePercentage'] as num?)?.toDouble() ??
-                fallback.minimumAttendancePercentage,
-        condonationPercentage: (d['condonationPercentage'] as num?)?.toDouble(),
-        workingDaysPerWeek:
-            (d['workingDaysPerWeek'] as num?)?.toInt() ?? fallback.workingDaysPerWeek,
-        classDurationMinutes:
-            (d['classDurationMinutes'] as num?)?.toInt() ?? fallback.classDurationMinutes,
-      );
+    minimumAttendancePercentage:
+        (d['minimumAttendancePercentage'] as num?)?.toDouble() ??
+        fallback.minimumAttendancePercentage,
+    condonationPercentage: (d['condonationPercentage'] as num?)?.toDouble(),
+    workingDaysPerWeek:
+        (d['workingDaysPerWeek'] as num?)?.toInt() ??
+        fallback.workingDaysPerWeek,
+    classDurationMinutes:
+        (d['classDurationMinutes'] as num?)?.toInt() ??
+        fallback.classDurationMinutes,
+  );
 }
 
 /// Where a leave request stands with the administration.
@@ -459,7 +475,8 @@ class LeaveRequest {
   /// Inclusive, because a one-day leave is one day and not zero.
   int get days => endDate.difference(startDate).inDays + 1;
 
-  factory LeaveRequest.fromMap(String id, Map<String, dynamic> d) => LeaveRequest(
+  factory LeaveRequest.fromMap(String id, Map<String, dynamic> d) =>
+      LeaveRequest(
         id: id,
         startDate: _date(d['startDate']) ?? DateTime.now(),
         endDate: _date(d['endDate']) ?? _date(d['startDate']) ?? DateTime.now(),

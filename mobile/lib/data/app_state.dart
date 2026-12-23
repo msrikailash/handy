@@ -65,6 +65,11 @@ class AppState extends ChangeNotifier {
   StreamSubscription<List<AttendanceMark>>? _marksSub;
   StreamSubscription<int>? _unreadSub;
 
+  /// Which account the fields above belong to. Changed when a different
+  /// student signs in, so the previous student's numbers are not shown while
+  /// the new one's snapshot is on its way.
+  String? _loadedUid;
+
   Map<String, Subject> get subjectsById => {for (final s in subjects) s.id: s};
 
   /// What this subject has to reach: its own target when it has been given
@@ -87,14 +92,16 @@ class AppState extends ChangeNotifier {
   /// The same figure carried forward by what the student has marked since the
   /// last sync. Falls back to the portal's own number when nothing is marked.
   ProjectedAttendance get overallProjected => projectAttendance(
-        attended: summaries.fold<int>(0, (sum, s) => sum + s.attended),
-        held: summaries.fold<int>(0, (sum, s) => sum + s.held),
-        marks: marks,
-        since: lastSyncedOn,
-      );
+    attended: summaries.fold<int>(0, (sum, s) => sum + s.attended),
+    held: summaries.fold<int>(0, (sum, s) => sum + s.held),
+    marks: marks,
+    since: lastSyncedOn,
+  );
 
   ProjectedAttendance projectedFor(String subjectId) {
-    final summary = summaries.where((s) => s.subjectId == subjectId).firstOrNull;
+    final summary = summaries
+        .where((s) => s.subjectId == subjectId)
+        .firstOrNull;
     return projectAttendance(
       attended: summary?.attended ?? 0,
       held: summary?.held ?? 0,
@@ -107,7 +114,12 @@ class AppState extends ChangeNotifier {
   AttendanceMark? markFor(String subjectId, DateTime date, String startTime) {
     final day = date.toIso8601String().substring(0, 10);
     return marks
-        .where((m) => m.subjectId == subjectId && m.date == day && m.startTime == startTime)
+        .where(
+          (m) =>
+              m.subjectId == subjectId &&
+              m.date == day &&
+              m.startTime == startTime,
+        )
         .firstOrNull;
   }
 
@@ -123,11 +135,28 @@ class AppState extends ChangeNotifier {
 
   TimetableEntry? get nextClass {
     final now = DateTime.now();
-    final hhmm = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final hhmm =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
     return nextEntry(entries, now.weekday % 7, hhmm);
   }
 
   Future<void> load() async {
+    final uid = repository.currentUid;
+    if (uid != _loadedUid) {
+      _loadedUid = uid;
+      student = null;
+      subjects = [];
+      summaries = [];
+      entries = [];
+      tasks = [];
+      marks = [];
+      config = CollegeConfig.fallback;
+      codeForge = null;
+      unreadNotifications = 0;
+      loading = true;
+      error = null;
+      notifyListeners();
+    }
     try {
       // Cancelled first: load() is called on every HomeShell mount, and
       // without this each one stacked another pair of listeners on the same
@@ -151,8 +180,14 @@ class AppState extends ChangeNotifier {
               repository.collegeConfig(s.collegeId),
             ]);
             subjects = results[0] as List<Subject>;
-            summaries = activeSummaries(subjects, results[1] as List<AttendanceSummary>);
-            entries = withCrt(results[2] as List<TimetableEntry>, activeSubjects: subjectsById.keys.toSet());
+            summaries = activeSummaries(
+              subjects,
+              results[1] as List<AttendanceSummary>,
+            );
+            entries = withCrt(
+              results[2] as List<TimetableEntry>,
+              activeSubjects: subjectsById.keys.toSet(),
+            );
             config = results[3] as CollegeConfig;
             await _afterDataChanged();
             unawaited(loadCodeForge());
@@ -213,11 +248,14 @@ class AppState extends ChangeNotifier {
 
   Future<String> _refresh() async {
     final s = student;
-    if (s == null || s.semesterId.isEmpty) return 'Your profile is still loading.';
+    if (s == null || s.semesterId.isEmpty) {
+      return 'Your profile is still loading.';
+    }
 
     // Only automatic sync is throttled. Always reload web imports even if
     // the phone cannot renew its college session.
-    final aus = detectCampus(s.rollNumber) == Campus.aus ||
+    final aus =
+        detectCampus(s.rollNumber) == Campus.aus ||
         await ausSync.savedRoll == s.rollNumber;
     final synced = aus
         ? await ausSync.resync(rollNumber: s.rollNumber)
@@ -232,8 +270,14 @@ class AppState extends ChangeNotifier {
     ]);
     if (student?.rollNumber != s.rollNumber) return 'Account changed.';
     subjects = results[0] as List<Subject>;
-    summaries = activeSummaries(subjects, results[1] as List<AttendanceSummary>);
-    entries = withCrt(results[2] as List<TimetableEntry>, activeSubjects: subjectsById.keys.toSet());
+    summaries = activeSummaries(
+      subjects,
+      results[1] as List<AttendanceSummary>,
+    );
+    entries = withCrt(
+      results[2] as List<TimetableEntry>,
+      activeSubjects: subjectsById.keys.toSet(),
+    );
     config = results[3] as CollegeConfig;
 
     await _afterDataChanged();
@@ -287,14 +331,14 @@ class AppState extends ChangeNotifier {
   /// scheduled weeks ahead, so without this a new setting would only take
   /// effect the next time the data happened to change.
   Future<void> rescheduleReminders() => reminders.reschedule(
-        entries: entries,
-        tasks: tasks,
-        subjectsById: subjectsById,
-        classes: settings.remindClasses,
-        deadlines: settings.remindDeadlines,
-        classLeadMinutes: settings.classLeadMinutes,
-        deadlineLeadDays: settings.deadlineLeadDays,
-      );
+    entries: entries,
+    tasks: tasks,
+    subjectsById: subjectsById,
+    classes: settings.remindClasses,
+    deadlines: settings.remindDeadlines,
+    classLeadMinutes: settings.classLeadMinutes,
+    deadlineLeadDays: settings.deadlineLeadDays,
+  );
 
   /// Reminders and the home-screen widgets both derive from the same data, so
   /// they're refreshed together whenever any of it changes.
@@ -327,7 +371,8 @@ class AppState extends ChangeNotifier {
   /// appearance and layout choices, which live in settings and change nowhere
   /// else.
   Future<void> pushToWidget() async {
-    Future<void> put(String key, String value) => HomeWidget.saveWidgetData<String>(key, value);
+    Future<void> put(String key, String value) =>
+        HomeWidget.saveWidgetData<String>(key, value);
 
     // Appearance and content preferences, so the launcher-side providers can
     // honour them without reading the app's theme.
@@ -336,7 +381,10 @@ class AppState extends ChangeNotifier {
     await put('widgetRows', '${settings.widgetRows}');
     await put('widgetFont', settings.widgetFont.key);
     await put('widgetTextColour', settings.widgetTextColour);
-    await put('overviewBlocks', settings.widgetBlocks.map((b) => b.name).join(','));
+    await put(
+      'overviewBlocks',
+      settings.widgetBlocks.map((b) => b.name).join(','),
+    );
 
     await publishWidgetData(
       entries: entries,
@@ -356,8 +404,11 @@ class AppState extends ChangeNotifier {
 
 /// Plain InheritedNotifier so the tabs can read state without a package.
 class AppStateScope extends InheritedNotifier<AppState> {
-  const AppStateScope({super.key, required AppState state, required super.child})
-      : super(notifier: state);
+  const AppStateScope({
+    super.key,
+    required AppState state,
+    required super.child,
+  }) : super(notifier: state);
 
   static AppState of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<AppStateScope>()!.notifier!;

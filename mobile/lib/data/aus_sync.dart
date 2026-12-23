@@ -38,10 +38,10 @@ class AusSync {
     FirebaseFirestore? db,
     FlutterSecureStorage? storage,
     AusPortal? portal,
-  })  : _auth = auth ?? FirebaseAuth.instance,
-        _db = db ?? FirebaseFirestore.instance,
-        _storage = storage ?? const FlutterSecureStorage(),
-        _portal = portal ?? AusPortal();
+  }) : _auth = auth ?? FirebaseAuth.instance,
+       _db = db ?? FirebaseFirestore.instance,
+       _storage = storage ?? const FlutterSecureStorage(),
+       _portal = portal ?? AusPortal();
 
   final FirebaseAuth _auth;
   final FirebaseFirestore _db;
@@ -60,31 +60,62 @@ class AusSync {
   /// Proves the credentials against the college, then creates or opens the
   /// Handy account and imports everything. Throws [AusAuthException] for a
   /// rejected credential and [FirebaseAuthException] for an account problem.
+  ///
+  /// [handyPassword] is only for a student whose Handy account has its own
+  /// password (changed on the web). It is proved against Firebase before the
+  /// portal is opened, so a wrong Handy password is reported without another
+  /// college login.
   Future<void> signInAndSync({
     required String rollNumber,
     required String password,
+    String? handyPassword,
     bool remember = true,
   }) async {
     final roll = rollNumber.trim().toUpperCase();
 
+    User? existing;
+    if (handyPassword != null && handyPassword.isNotEmpty) {
+      try {
+        final cred = await _auth.signInWithEmailAndPassword(
+          email: Repository.emailForRoll(roll),
+          password: handyPassword,
+        );
+        existing = cred.user;
+      } on FirebaseAuthException catch (e) {
+        if (_isBadCredential(e)) {
+          throw const AusAuthException(
+            'handy_password',
+            'That Handy password did not match. Check it and try again.',
+          );
+        }
+        rethrow;
+      }
+    }
+
     // Identity first: nothing is written until the college has said yes.
-    final snapshot = await _portal.signInAndFetch(rollNumber: roll, password: password);
+    final snapshot = await _portal.signInAndFetch(
+      rollNumber: roll,
+      password: password,
+    );
     if (snapshot.subjects.isEmpty) {
       throw const AusAuthException(
         'empty_attendance',
         'Signed in, but the portal published no subjects yet. Try again after '
-        'your timetable goes live.',
+            'your timetable goes live.',
       );
     }
 
-    final user = await _ensureFirebaseAccount(roll);
+    final user = existing ?? await _ensureFirebaseAccount(roll);
 
     await _import(user.uid, roll, snapshot);
 
     if (remember) {
       await _storage.write(key: _rollKey, value: roll);
       await _storage.write(key: _passwordKey, value: password);
-      await _storage.write(key: _lastSyncKey, value: DateTime.now().toIso8601String());
+      await _storage.write(
+        key: _lastSyncKey,
+        value: DateTime.now().toIso8601String(),
+      );
     }
   }
 
@@ -107,7 +138,8 @@ class AusSync {
 
     if (at.difference(last) >= _minGap) return true;
 
-    final sameDay = last.year == at.year && last.month == at.month && last.day == at.day;
+    final sameDay =
+        last.year == at.year && last.month == at.month && last.day == at.day;
     return sameDay && last.hour < dayCompleteHour && at.hour >= dayCompleteHour;
   }
 
@@ -118,21 +150,34 @@ class AusSync {
   Future<bool> resync({String? rollNumber}) async {
     final roll = (rollNumber ?? await savedRoll)?.trim().toUpperCase();
     if (roll == null || roll.isEmpty) return false;
-    return _running.putIfAbsent(roll, () => _resync(roll).whenComplete(() {
-      _running.remove(roll);
-    }));
+    return _running.putIfAbsent(
+      roll,
+      () => _resync(roll).whenComplete(() {
+        _running.remove(roll);
+      }),
+    );
   }
 
   Future<bool> _resync(String roll) async {
     refreshError = null;
     try {
       final user = _auth.currentUser;
-      if (user == null || user.email?.toLowerCase() != Repository.emailForRoll(roll).toLowerCase()) return false;
+      if (user == null ||
+          user.email?.toLowerCase() !=
+              Repository.emailForRoll(roll).toLowerCase()) {
+        return false;
+      }
       final password = await savedRoll == roll ? await savedPassword : null;
-      final snapshot = await _portal.refresh(rollNumber: roll, password: password);
+      final snapshot = await _portal.refresh(
+        rollNumber: roll,
+        password: password,
+      );
       if (_auth.currentUser?.uid != user.uid) return false;
       await _import(user.uid, roll, snapshot);
-      await _storage.write(key: _lastSyncKey, value: DateTime.now().toIso8601String());
+      await _storage.write(
+        key: _lastSyncKey,
+        value: DateTime.now().toIso8601String(),
+      );
       return true;
     } on AusAuthException catch (e) {
       refreshError = e.message;
@@ -157,35 +202,66 @@ class AusSync {
   /// where previously there was no path at all.
   ///
   /// `invalid-credential` on an *existing* account means the student changed
-  /// their Handy password on the web; recreating is impossible, so that error
-  /// surfaces and the screen's "I set my own password" field handles it.
+  /// their Handy password on the web; that is surfaced as [AusAuthException]
+  /// `handy_password` so the screen asks for the password they chose.
   Future<User> _ensureFirebaseAccount(String roll) async {
     final email = Repository.emailForRoll(roll);
-    final password = Repository.defaultPassword;
+    const password = Repository.defaultPassword;
     try {
-      final cred = await _auth.signInWithEmailAndPassword(email: email, password: password);
+      final cred = await _auth.signInWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
       return cred.user!;
     } on FirebaseAuthException catch (e) {
-      if (e.code != 'user-not-found' && e.code != 'invalid-credential') rethrow;
+      if (!_isBadCredential(e)) rethrow;
       try {
-        final cred = await _auth.createUserWithEmailAndPassword(email: email, password: password);
+        final cred = await _auth.createUserWithEmailAndPassword(
+          email: email,
+          password: password,
+        );
         return cred.user!;
       } on FirebaseAuthException catch (c) {
         if (c.code == 'email-already-in-use') {
-          // Lost the race against another device, or the password was changed
-          // on the web. One more plain sign-in resolves the race case.
-          final cred = await _auth.signInWithEmailAndPassword(email: email, password: password);
-          return cred.user!;
+          // Either another device created the account between the two calls
+          // (still on the default password), or this student changed their
+          // Handy password. One more default sign-in separates the two.
+          try {
+            final cred = await _auth.signInWithEmailAndPassword(
+              email: email,
+              password: password,
+            );
+            return cred.user!;
+          } on FirebaseAuthException catch (retry) {
+            if (_isBadCredential(retry)) {
+              throw const AusAuthException(
+                'handy_password',
+                'This Handy account has a password of its own. Enter it in the '
+                    '“Existing Handy password” field and try again.',
+              );
+            }
+            rethrow;
+          }
         }
         rethrow;
       }
     }
   }
 
+  static bool _isBadCredential(FirebaseAuthException e) =>
+      e.code == 'invalid-credential' ||
+      e.code == 'invalid-login-credentials' ||
+      e.code == 'wrong-password' ||
+      e.code == 'user-not-found';
+
   /// The write half, mirroring buildImportDocs(): student update, subject set,
   /// summary set, stale subjects retired, timetable version + entries.
   /// One batch, all or nothing.
-  Future<void> _import(String uid, String rollNumber, AusSnapshot snapshot) async {
+  Future<void> _import(
+    String uid,
+    String rollNumber,
+    AusSnapshot snapshot,
+  ) async {
     final now = DateTime.now().toIso8601String();
     final semesterId = 'self-$uid';
 
@@ -207,8 +283,8 @@ class AusSync {
     final batch = _db.batch();
 
     // --- Student profile update ------------------------------------------------
-    // Derive year from semester label (e.g. "IV-B.Tech" -> 4)
-    final year = _yearFromSemester(snapshot.semesterLabel);
+    // Derive year from the semester label (e.g. "IV-B.Tech" or "IV" -> 2)
+    final year = yearFromSemester(snapshot.semesterLabel);
 
     batch.update(_db.collection('students').doc(uid), {
       'name': snapshot.studentName,
@@ -236,17 +312,25 @@ class AusSync {
       final slug = _slugify(subject.code.isEmpty ? 'sl$index' : subject.code);
       final subjectId = 'self-$uid-$slug';
       if (!importedIds.add(subjectId)) {
-        throw const AusAuthException('duplicate', 'Duplicate portal course code.');
+        throw const AusAuthException(
+          'duplicate',
+          'Duplicate portal course code.',
+        );
       }
 
       // Match by name to the timetable subject for extra fields.
       // Uses normalized comparison and substring fallback for robust matching.
       final normalizedName = _normalizeName(subject.name);
       AusTimetableSubject? timetableSubject;
-      for (final tt in (snapshot.timetable?.subjects ?? <AusTimetableSubject>[])) {
-        if (subject.code.isNotEmpty && tt.code.toLowerCase() != subject.code.toLowerCase()) continue;
+      for (final tt
+          in (snapshot.timetable?.subjects ?? <AusTimetableSubject>[])) {
+        if (subject.code.isNotEmpty &&
+            tt.code.toLowerCase() != subject.code.toLowerCase()) {
+          continue;
+        }
         final ttNormalized = _normalizeName(tt.name);
-        if (subject.code.isNotEmpty || ttNormalized == normalizedName ||
+        if (subject.code.isNotEmpty ||
+            ttNormalized == normalizedName ||
             ttNormalized.contains(normalizedName) ||
             normalizedName.contains(ttNormalized)) {
           timetableSubject = tt;
@@ -258,7 +342,8 @@ class AusSync {
         'code': subject.code.isEmpty ? slug : subject.code,
         'portalCode': timetableSubject?.code ?? subject.code,
         'name': subject.name,
-        'shortName': timetableSubject?.shortName ??
+        'shortName':
+            timetableSubject?.shortName ??
             (subject.name.length > 18
                 ? '${subject.name.substring(0, 17)}…'
                 : subject.name),
@@ -273,14 +358,15 @@ class AusSync {
         'updatedAt': now,
       });
 
-      batch.set(_db.collection('attendanceSummaries').doc('${uid}_$subjectId'), {
-        'studentId': uid,
-        'subjectId': subjectId,
-        'attended': subject.attended,
-        'held': subject.held,
-        'source': 'collegePortal',
-        'updatedAt': now,
-      });
+      batch
+          .set(_db.collection('attendanceSummaries').doc('${uid}_$subjectId'), {
+            'studentId': uid,
+            'subjectId': subjectId,
+            'attended': subject.attended,
+            'held': subject.held,
+            'source': 'collegePortal',
+            'updatedAt': now,
+          });
     }
 
     // Retired, not deleted: rules grant no client delete here either.
@@ -300,7 +386,9 @@ class AusSync {
       // Also build a slug → id map for slug-based fallback matching.
       final slugToId = <String, String>{};
       for (final s in snapshot.subjects) {
-        final slug = _slugify(s.code.isEmpty ? 'sl${snapshot.subjects.indexOf(s) + 1}' : s.code);
+        final slug = _slugify(
+          s.code.isEmpty ? 'sl${snapshot.subjects.indexOf(s) + 1}' : s.code,
+        );
         final id = 'self-$uid-$slug';
         subjectCodeToId[_normalizeName(s.name)] = id;
         slugToId[slug] = id;
@@ -323,7 +411,9 @@ class AusSync {
       for (final slot in timetable.slots) {
         // Match slot subject code to our imported subjects via timetable subjects.
         final matchedTimetableSubject = timetable.subjects
-            .where((s) => s.code.toLowerCase() == slot.subjectCode.toLowerCase())
+            .where(
+              (s) => s.code.toLowerCase() == slot.subjectCode.toLowerCase(),
+            )
             .toList();
         final ttSubject = matchedTimetableSubject.isNotEmpty
             ? matchedTimetableSubject.first
@@ -334,8 +424,9 @@ class AusSync {
         if (subjectId.isEmpty && ttSubject != null) {
           final normalizedName = _normalizeName(ttSubject.name);
           // 1) Exact normalized match.
-          final byName = subjectCodeToId.entries
-              .where((e) => e.key == normalizedName);
+          final byName = subjectCodeToId.entries.where(
+            (e) => e.key == normalizedName,
+          );
           if (byName.isNotEmpty) {
             subjectId = byName.first.value;
           } else {
@@ -347,32 +438,39 @@ class AusSync {
               // 3) Substring / contains: the attendance name contains the timetable
               //    name or vice-versa (handles "Data Structures" vs "Data Structures
               //    and Applications").
-              final contains = subjectCodeToId.entries.where((e) =>
-                  e.key.contains(normalizedName) ||
-                  normalizedName.contains(e.key));
+              final contains = subjectCodeToId.entries.where(
+                (e) =>
+                    e.key.contains(normalizedName) ||
+                    normalizedName.contains(e.key),
+              );
               if (contains.isNotEmpty) subjectId = contains.first.value;
             }
           }
         }
 
-        batch.set(_db.collection('timetableEntries').doc('$versionId-d${slot.dayOfWeek}-p${slot.periodNo}'), {
-          'timetableVersionId': versionId,
-          'dayOfWeek': slot.dayOfWeek,
-          'startTime': slot.startTime,
-          'endTime': slot.endTime,
-          'subjectId': subjectId,
-          'subjectName': ttSubject?.name ?? '',
-          'subjectCode': ttSubject?.code ?? '',
-          'facultyId': ttSubject?.facultyId ?? '',
-          'facultyName': ttSubject?.facultyName ?? '',
-          'room': ttSubject?.room,
-          'block': ttSubject?.block,
-          'periodNo': slot.periodNo,
-          'strength': ttSubject?.strength,
-          'opted': ttSubject?.opted,
-          'type': slot.type,
-          'active': true,
-        });
+        batch.set(
+          _db
+              .collection('timetableEntries')
+              .doc('$versionId-d${slot.dayOfWeek}-p${slot.periodNo}'),
+          {
+            'timetableVersionId': versionId,
+            'dayOfWeek': slot.dayOfWeek,
+            'startTime': slot.startTime,
+            'endTime': slot.endTime,
+            'subjectId': subjectId,
+            'subjectName': ttSubject?.name ?? '',
+            'subjectCode': ttSubject?.code ?? '',
+            'facultyId': ttSubject?.facultyId ?? '',
+            'facultyName': ttSubject?.facultyName ?? '',
+            'room': ttSubject?.room,
+            'block': ttSubject?.block,
+            'periodNo': slot.periodNo,
+            'strength': ttSubject?.strength,
+            'opted': ttSubject?.opted,
+            'type': slot.type,
+            'active': true,
+          },
+        );
       }
 
       // Archive old versions with a different ttNo.
@@ -389,7 +487,11 @@ class AusSync {
 
   /// The stub the rules insist on at create time. Idempotent: signup and sync
   /// are two steps, so a crash between them must not wedge the account.
-  Future<void> _ensureStudentStub(String uid, String rollNumber, String now) async {
+  Future<void> _ensureStudentStub(
+    String uid,
+    String rollNumber,
+    String now,
+  ) async {
     final ref = _db.collection('students').doc(uid);
     final existing = await ref.get();
     if (existing.exists) return;
@@ -427,23 +529,33 @@ class AusSync {
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
 
-  /// Derives year (1..4+) from a semester label like "IV-B.Tech" or "Sem 4".
-  static int _yearFromSemester(String label) {
+  /// Derives year (1..4) from a semester label like "IV", "IV Semester",
+  /// "IV-B.Tech" or "Sem 4". Longest numeral first, on whole words: the old
+  /// substring scan matched "I" inside "IV" and put second-years in year one.
+  static int yearFromSemester(String label) {
     if (label.isEmpty) return 0;
-    final romanMap = {'i': 1, 'ii': 2, 'iii': 3, 'iv': 4, 'v': 5, 'vi': 6};
-    final cleaned = label.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\s]'), '');
-    // Try roman numerals first: "IV B.Tech" or "iv- sem"
-    for (final entry in romanMap.entries) {
-      if (cleaned.contains(entry.key)) {
-        // Semester 1-2 -> year 1, 3-4 -> year 2, 5-6 -> year 3, 7-8 -> year 4
-        return ((entry.value - 1) ~/ 2) + 1;
-      }
+    const semesterByNumeral = {
+      'VIII': 8,
+      'VII': 7,
+      'VI': 6,
+      'IV': 4,
+      'V': 5,
+      'III': 3,
+      'II': 2,
+      'I': 1,
+    };
+    final upper = label.toUpperCase();
+    final words = upper.split(RegExp(r'[^A-Z0-9]+'));
+    for (final word in words) {
+      final semester = semesterByNumeral[word];
+      if (semester != null) return ((semester - 1) ~/ 2) + 1;
     }
-    // Try digits: "Sem 4" or just "4"
-    final digitMatch = RegExp(r'\d+').firstMatch(cleaned);
+    // Try digits: "Sem 4" or just "4". Longer runs like a year (2024) are not
+    // semesters and fall through to 0 rather than producing year 1012.
+    final digitMatch = RegExp(r'\d+').firstMatch(upper);
     if (digitMatch != null) {
       final sem = int.tryParse(digitMatch.group(0)!) ?? 0;
-      if (sem > 0) return ((sem - 1) ~/ 2) + 1;
+      if (sem >= 1 && sem <= 8) return ((sem - 1) ~/ 2) + 1;
     }
     return 0;
   }

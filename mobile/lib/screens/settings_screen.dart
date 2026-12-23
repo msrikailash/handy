@@ -25,7 +25,12 @@ class SettingsScreen extends StatelessWidget {
           children: [
             Text('YOUR NAME', style: Theme.of(context).textTheme.labelSmall),
             const SizedBox(height: 10),
-            const Card(child: Padding(padding: EdgeInsets.all(16), child: _PreferredNameField())),
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: _PreferredNameField(),
+              ),
+            ),
             const SizedBox(height: 22),
 
             Text('APPEARANCE', style: Theme.of(context).textTheme.labelSmall),
@@ -44,7 +49,9 @@ class SettingsScreen extends StatelessWidget {
                         ThemeMode.light => 'Light',
                         ThemeMode.dark => 'Dark',
                       }),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     );
                   }).toList(),
                 ),
@@ -85,11 +92,18 @@ class SettingsScreen extends StatelessWidget {
                               ),
                             ),
                             child: selected
-                                ? AppIcon(HugeIcons.strokeRoundedTick02, color: Colors.white, size: 20)
+                                ? AppIcon(
+                                    HugeIcons.strokeRoundedTick02,
+                                    color: Colors.white,
+                                    size: 20,
+                                  )
                                 : null,
                           ),
                           const SizedBox(height: 6),
-                          Text(choice.label, style: Theme.of(context).textTheme.bodySmall),
+                          Text(
+                            choice.label,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                         ],
                       ),
                     );
@@ -105,17 +119,24 @@ class SettingsScreen extends StatelessWidget {
               child: InkWell(
                 borderRadius: BorderRadius.circular(20),
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const WidgetSettingsScreen()),
+                  MaterialPageRoute<void>(
+                    builder: (_) => const WidgetSettingsScreen(),
+                  ),
                 ),
                 child: const Padding(
                   padding: EdgeInsets.all(18),
                   child: Row(
                     children: [
-                      AppIcon(HugeIcons.strokeRoundedDashboardSquare01, size: 19),
+                      AppIcon(
+                        HugeIcons.strokeRoundedDashboardSquare01,
+                        size: 19,
+                      ),
                       SizedBox(width: 12),
                       Expanded(
-                        child: Text('Home-screen widgets',
-                            style: TextStyle(fontWeight: FontWeight.w600)),
+                        child: Text(
+                          'Home-screen widgets',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
                       ),
                       AppIcon(HugeIcons.strokeRoundedArrowRight01, size: 20),
                     ],
@@ -131,7 +152,9 @@ class SettingsScreen extends StatelessWidget {
               child: InkWell(
                 borderRadius: BorderRadius.circular(20),
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const ChangePasswordScreen()),
+                  MaterialPageRoute<void>(
+                    builder: (_) => const ChangePasswordScreen(),
+                  ),
                 ),
                 child: const Padding(
                   padding: EdgeInsets.all(18),
@@ -143,11 +166,15 @@ class SettingsScreen extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Change password',
-                                style: TextStyle(fontWeight: FontWeight.w600)),
+                            Text(
+                              'Change password',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
                             SizedBox(height: 2),
-                            Text('Move off the shared default',
-                                style: TextStyle(fontSize: 12.5)),
+                            Text(
+                              'Move off the shared default',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
                           ],
                         ),
                       ),
@@ -168,23 +195,33 @@ class SettingsScreen extends StatelessWidget {
                   padding: const EdgeInsets.all(18),
                   child: Row(
                     children: [
-                      const AppIcon(HugeIcons.strokeRoundedDownload01, size: 20),
+                      const AppIcon(
+                        HugeIcons.strokeRoundedDownload01,
+                        size: 20,
+                      ),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text('Check for updates',
-                                style: TextStyle(fontWeight: FontWeight.w600)),
+                            const Text(
+                              'Check for updates',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
                             const SizedBox(height: 2),
                             Text(
-                              handyVersion.isEmpty ? 'Tap to check' : 'Version $handyVersion',
+                              handyVersion.isEmpty
+                                  ? 'Tap to check'
+                                  : 'Version $handyVersion',
                               style: const TextStyle(fontSize: 12.5),
                             ),
                           ],
                         ),
                       ),
-                      const AppIcon(HugeIcons.strokeRoundedArrowRight01, size: 20),
+                      const AppIcon(
+                        HugeIcons.strokeRoundedArrowRight01,
+                        size: 20,
+                      ),
                     ],
                   ),
                 ),
@@ -205,7 +242,10 @@ class SettingsScreen extends StatelessWidget {
             SizedBox(
               width: 16,
               height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
             ),
             SizedBox(width: 12),
             Text('Checking for updates...'),
@@ -287,7 +327,9 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
     try {
       final user = FirebaseAuth.instance.currentUser;
       if (user?.email == null) {
-        setState(() => _error = 'You are not signed in. Sign in and try again.');
+        setState(
+          () => _error = 'You are not signed in. Sign in and try again.',
+        );
         return;
       }
 
@@ -300,7 +342,10 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
       // an unattended phone is enough to lock the owner out of their own
       // account.
       await user!.reauthenticateWithCredential(
-        EmailAuthProvider.credential(email: user.email!, password: _current.text),
+        EmailAuthProvider.credential(
+          email: user.email!,
+          password: _current.text,
+        ),
       );
       await user.updatePassword(password);
       setState(() => _done = true);
@@ -309,11 +354,13 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
         _error = switch (e.code) {
           'wrong-password' ||
           'invalid-credential' ||
-          'invalid-login-credentials' =>
-            'That current password is not right.',
-          'weak-password' => 'That password is too easy to guess. Try a longer one.',
-          'network-request-failed' => 'No connection. Try again when you are back online.',
-          'too-many-requests' => 'Too many attempts. Wait a minute and try again.',
+          'invalid-login-credentials' => 'That current password is not right.',
+          'weak-password' =>
+            'That password is too easy to guess. Try a longer one.',
+          'network-request-failed' =>
+            'No connection. Try again when you are back online.',
+          'too-many-requests' =>
+            'Too many attempts. Wait a minute and try again.',
           _ => 'Could not change the password. ${e.message ?? ''}'.trim(),
         };
       });
@@ -327,7 +374,12 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Change password')),
       body: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(20, 8, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          8,
+          20,
+          20 + MediaQuery.of(context).viewInsets.bottom,
+        ),
         child: _done
             ? Card(
                 child: Padding(
@@ -335,19 +387,24 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      AppIcon(HugeIcons.strokeRoundedCheckmarkCircle02, color: HandyColors.good, size: 22),
+                      AppIcon(
+                        HugeIcons.strokeRoundedCheckmarkCircle02,
+                        color: HandyColors.good,
+                        size: 22,
+                      ),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Password changed',
-                                style: Theme.of(context).textTheme.titleMedium),
+                            Text(
+                              'Password changed',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
                             const SizedBox(height: 4),
                             Text(
-                              'Use it next time you sign in, here and on the website. '
-                              'Syncing from your laptop carries on either way — it goes '
-                              'through the server and never uses your password.',
+                              'Use this password for your Handy account. Your college password '
+                              'and automatic attendance sync stay the same.',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
@@ -377,7 +434,9 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                     controller: _current,
                     obscureText: _obscure,
                     autofocus: true,
-                    decoration: const InputDecoration(labelText: 'Current password'),
+                    decoration: const InputDecoration(
+                      labelText: 'Current password',
+                    ),
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -388,7 +447,9 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                       suffixIcon: IconButton(
                         onPressed: () => setState(() => _obscure = !_obscure),
                         icon: AppIcon(
-                          _obscure ? HugeIcons.strokeRoundedView : HugeIcons.strokeRoundedViewOff,
+                          _obscure
+                              ? HugeIcons.strokeRoundedView
+                              : HugeIcons.strokeRoundedViewOff,
                           size: 20,
                         ),
                       ),
@@ -398,7 +459,9 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                   TextField(
                     controller: _confirm,
                     obscureText: _obscure,
-                    decoration: const InputDecoration(labelText: 'Confirm new password'),
+                    decoration: const InputDecoration(
+                      labelText: 'Confirm new password',
+                    ),
                     onSubmitted: (_) => _save(),
                   ),
                   if (_error != null) ...[
@@ -409,8 +472,13 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                         color: HandyColors.bad.withValues(alpha: 0.10),
                         borderRadius: BorderRadius.circular(14),
                       ),
-                      child: Text(_error!,
-                          style: const TextStyle(color: HandyColors.bad, fontSize: 13)),
+                      child: Text(
+                        _error!,
+                        style: const TextStyle(
+                          color: HandyColors.bad,
+                          fontSize: 13,
+                        ),
+                      ),
                     ),
                   ],
                   const SizedBox(height: 22),
@@ -420,7 +488,10 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                         ? const SizedBox(
                             width: 20,
                             height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: Colors.white,
+                            ),
                           )
                         : const Text('Change password'),
                   ),
@@ -445,8 +516,9 @@ class _PreferredNameField extends StatefulWidget {
 }
 
 class _PreferredNameFieldState extends State<_PreferredNameField> {
-  late final TextEditingController _controller =
-      TextEditingController(text: settings.preferredName);
+  late final TextEditingController _controller = TextEditingController(
+    text: settings.preferredName,
+  );
 
   @override
   void dispose() {

@@ -1,26 +1,10 @@
 import 'package:flutter/material.dart';
 
-import '../main.dart';
 import '../widgets/app_icon.dart';
 
-/// What Handy is, before it asks anyone to sign in.
-///
-/// This exists mostly for one screen: the second. Handy is unusual in that the
-/// phone is not where the data comes from — a browser extension on a laptop
-/// reads Campus Connect, and until that has run once there is no account to
-/// sign into at all. Without saying so, the first thing a new student meets is
-/// a sign-in form rejecting their own roll number, which reads as "this app is
-/// broken" rather than "there is a step before this one".
-///
-/// Four screens, skippable, shown once. It is also reachable afterwards from
-/// Profile, because the person who needs the extension explanation most is
-/// often the one who skipped past it.
+/// Optional tour accessible from sign-in and Profile.
 class OnboardingScreen extends StatefulWidget {
-  const OnboardingScreen({super.key, this.asTour = false});
-
-  /// Opened from Profile rather than on first run: finishing goes back instead
-  /// of forward to sign-in, and there is nothing to record.
-  final bool asTour;
+  const OnboardingScreen({super.key});
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -51,14 +35,12 @@ const _pages = <_Page>[
   ),
   _Page(
     icon: HugeIcons.strokeRoundedGlobe02,
-    title: 'The syncing happens\non a laptop',
+    title: 'Sign in on your phone',
     body:
-        'Handy reads your attendance from Campus Connect through a browser '
-        'extension you install once, on a computer. After that this app keeps '
-        'itself current — you never open the portal again.',
+        'Enter your college ID and Campus Connect password. Handy creates your profile, '
+        'loads attendance and fetches your timetable when your college publishes one.',
     footnote:
-        'Your Handy account is created by that first sync. If sign-in says it '
-        'cannot find your roll number, the extension has not run yet.',
+        'To check for changes, tap Sync now on the Home attendance card or pull down.',
   ),
   _Page(
     icon: HugeIcons.strokeRoundedCalendar01,
@@ -70,15 +52,14 @@ const _pages = <_Page>[
   ),
   _Page(
     icon: HugeIcons.strokeRoundedNote01,
-    title: 'Your password stays\nyour password',
+    title: 'How sync works',
     body:
-        'At Aditya University the extension reads pages after you have signed in '
-        'yourself, so nothing is ever typed into Handy. At AEC and ACET you sign '
-        'in with your portal password once — it is sent to the college to check '
-        'it is you, and never stored.',
+        'Handy connects to Aditya University directly from your phone. If the college asks '
+        'for a verification check, complete it inside Handy. AEC, ACET and AGBS sign-ins '
+        'go through Handy’s verification service.',
     footnote:
-        'Either way, your attendance is never shown to another student. '
-        'Classmates see only that a shared timetable changed.',
+        'Your college password is saved in secure storage on this phone for automatic sync. '
+        'Signing out removes it.',
   ),
 ];
 
@@ -92,21 +73,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     super.dispose();
   }
 
-  Future<void> _finish() async {
-    // Opened from Profile: this is a route, so closing it is a pop.
-    if (widget.asTour) {
-      Navigator.of(context).pop();
-      return;
-    }
-
-    // First run: NOT a route. _AuthGate renders this screen directly and
-    // rebuilds when `onboarded` flips, so recording the flag is the whole of
-    // moving on. Pushing SignInScreen here instead would stack it above the
-    // gate — and since sign-in has no success path of its own, a successful
-    // sign-in would then leave the student staring at the form they had just
-    // filled in, with HomeShell rendered invisibly beneath it.
-    await settings.setOnboarded(true);
-  }
+  void _finish() => Navigator.of(context).pop();
 
   void _next() {
     if (_index >= _pages.length - 1) {
@@ -134,7 +101,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 padding: const EdgeInsets.fromLTRB(0, 8, 8, 0),
                 child: TextButton(
                   onPressed: _finish,
-                  child: Text(widget.asTour ? 'Close' : 'Skip'),
+                  child: const Text('Close'),
                 ),
               ),
             ),
@@ -177,11 +144,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     width: double.infinity,
                     child: FilledButton(
                       onPressed: _next,
-                      child: Text(
-                        last
-                            ? (widget.asTour ? 'Done' : 'Get started')
-                            : 'Next',
-                      ),
+                      child: Text(last ? 'Done' : 'Next'),
                     ),
                   ),
                 ],
@@ -216,17 +179,23 @@ class _PageView extends StatelessWidget {
               color: scheme.primary.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(24),
             ),
-            child: Center(child: AppIcon(page.icon, size: 32, color: scheme.primary)),
+            child: Center(
+              child: AppIcon(page.icon, size: 32, color: scheme.primary),
+            ),
           ),
           const SizedBox(height: 28),
           Text(
             page.title,
-            style: Theme.of(context).textTheme.headlineMedium?.copyWith(height: 1.15),
+            style: Theme.of(
+              context,
+            ).textTheme.headlineMedium?.copyWith(height: 1.15),
           ),
           const SizedBox(height: 14),
           Text(
             page.body,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.55),
+            style: Theme.of(
+              context,
+            ).textTheme.bodyMedium?.copyWith(height: 1.55),
           ),
           if (page.footnote != null) ...[
             const SizedBox(height: 20),
@@ -235,11 +204,15 @@ class _PageView extends StatelessWidget {
               decoration: BoxDecoration(
                 color: scheme.primary.withValues(alpha: 0.07),
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
+                border: Border.all(
+                  color: scheme.primary.withValues(alpha: 0.25),
+                ),
               ),
               child: Text(
                 page.footnote!,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.5),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(height: 1.5),
               ),
             ),
           ],

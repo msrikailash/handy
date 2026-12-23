@@ -18,10 +18,10 @@ import 'data/study_timer.dart';
 import 'data/settings.dart';
 import 'data/repository.dart';
 import 'data/portal_auth.dart';
+import 'data/student_login.dart';
 import 'data/updates.dart';
 import 'firebase_options.dart';
 import 'screens/home_shell.dart';
-import 'screens/onboarding_screen.dart';
 import 'screens/sign_in_screen.dart';
 import 'screens/timetable_changes_screen.dart';
 import 'theme.dart';
@@ -33,6 +33,8 @@ late final StudyTimer studyTimer;
 late final Updates updates;
 late final PortalAuth portalAuth;
 late final AusSync ausSync;
+late final StudentLogin studentLogin;
+late final Stream<String?> _userIds;
 late final Hub hub;
 final settings = AppSettings();
 
@@ -78,6 +80,11 @@ Future<void> main() async {
   updates = Updates(FirebaseFirestore.instance);
   portalAuth = PortalAuth();
   ausSync = AusSync();
+  studentLogin = StudentLogin(repository, ausSync, portalAuth);
+  _userIds = FirebaseAuth.instance
+      .authStateChanges()
+      .map((user) => user?.uid)
+      .distinct();
   hub = Hub();
   final localNotifications = FlutterLocalNotificationsPlugin();
   reminders = Reminders(localNotifications);
@@ -103,18 +110,19 @@ Future<void> main() async {
   // A timetable push exists to answer "what moved", so tapping it opens the
   // diff. Wired here rather than inside Push because that class is built
   // before there is a navigator to hand it.
-  push.onOpenTimetableChanges = (timetableId, version, section, notificationId) {
-    navigatorKey.currentState?.push(
-      MaterialPageRoute<void>(
-        builder: (_) => TimetableChangesScreen(
-          timetableId: timetableId,
-          version: version,
-          section: section,
-          notificationId: notificationId,
-        ),
-      ),
-    );
-  };
+  push.onOpenTimetableChanges =
+      (timetableId, version, section, notificationId) {
+        navigatorKey.currentState?.push(
+          MaterialPageRoute<void>(
+            builder: (_) => TimetableChangesScreen(
+              timetableId: timetableId,
+              version: version,
+              section: section,
+              notificationId: notificationId,
+            ),
+          ),
+        );
+      };
 
   runApp(const HandyApp());
 }
@@ -142,48 +150,17 @@ class HandyApp extends StatelessWidget {
       themeMode: settings.themeMode,
       // builder puts the scope above the Navigator, so every route — including
       // pushed ones like subject detail — can read app state.
-      builder: (context, child) => AppStateScope(state: appState, child: child!),
-      home: const _AuthGate(),
-    );
-  }
-}
-
-/// Signed out shows sign-in; signed in shows the app. Firebase persists the
-/// session, so a returning student lands straight on Today.
-///
-/// Every one of those screens is chosen *here*, and none of them navigates to
-/// another. That matters more than it looks: SignInScreen has no success path
-/// of its own — it signs in and waits for this stream to swap it out. Pushing
-/// it as a route instead would leave it sitting on top of the navigator after
-/// a successful sign-in, spinner finished and nothing happening, while the
-/// HomeShell it should have become sat invisible underneath.
-///
-/// Which is why onboarding is a state read here rather than a route it pushes:
-/// ListenableBuilder rebuilds this when `onboarded` flips, and the whole
-/// sequence stays one swap of a single screen.
-class _AuthGate extends StatelessWidget {
-  const _AuthGate();
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: settings,
-      builder: (context, _) => StreamBuilder<User?>(
-        stream: FirebaseAuth.instance.authStateChanges(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const _Splash();
-          }
-          if (snapshot.data != null) return const HomeShell();
-          // A student who has never run the extension has no account yet, so a
-          // sign-in form is the wrong first screen: it can only reject them.
-          return settings.onboarded ? const SignInScreen() : const OnboardingScreen();
-        },
+      builder: (context, child) =>
+          AppStateScope(state: appState, child: child!),
+      home: LoginGate(
+        userIds: _userIds,
+        signIn: studentLogin.signIn,
+        home: const HomeShell(),
+        loading: const _Splash(),
       ),
     );
   }
 }
-
 
 /// Shown for the instant before Firebase reports whether there's a session.
 /// A skeleton would be a lie here — nothing is known about what comes next —
@@ -205,7 +182,11 @@ class _Splash extends StatelessWidget {
           alignment: Alignment.center,
           child: const Text(
             'H',
-            style: TextStyle(fontSize: 38, fontWeight: FontWeight.w800, color: Colors.white),
+            style: TextStyle(
+              fontSize: 38,
+              fontWeight: FontWeight.w800,
+              color: Colors.white,
+            ),
           ),
         ),
       ),
