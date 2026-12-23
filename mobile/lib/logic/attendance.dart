@@ -8,6 +8,15 @@ library;
 
 import '../models/models.dart';
 
+// Portal imports archive old subjects but retain their summary documents.
+List<AttendanceSummary> activeSummaries(
+  Iterable<Subject> subjects,
+  Iterable<AttendanceSummary> summaries,
+) {
+  final ids = subjects.map((s) => s.id).toSet();
+  return summaries.where((s) => ids.contains(s.subjectId)).toList();
+}
+
 /// Percentage attended, or null when no class has been held yet (0/0 is not 0%,
 /// it's "no data", and rendering it as 0% makes a fresh subject look failed).
 double? calculateAttendance(int attended, int held) {

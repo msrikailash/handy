@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' show Size;
 
 import 'package:encrypt/encrypt.dart' as encrypt;
+import 'package:html/parser.dart' as html_parser;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' hide Cookie;
 
 /// Signs a student in to the Aditya University (AUS) portal and reads their
@@ -51,6 +52,32 @@ class AusPortal {
 
   final Map<String, String> _cookies = {};
 
+  /// Only for an already signed-in Handy account. Reuse the portal session,
+  /// never the old attendance response. Sign-in still proves the password.
+  Future<AusSnapshot> refresh({required String rollNumber, String? password}) async {
+    final roll = rollNumber.trim().toUpperCase();
+    if (_cookies.isEmpty) {
+      final saved = await CookieManager.instance().getCookies(
+        url: WebUri('https://$_host$_studentMasterPath'),
+      );
+      for (final cookie in saved) {
+        _cookies[cookie.name] = cookie.value.toString();
+      }
+    }
+    if (_cookies.containsKey('frmAuth') && _cookies.containsKey('ASP.NET_SessionId')) {
+      try {
+        return await _fetchSnapshot(roll);
+      } on AusAuthException catch (e) {
+        if (e.code != 'session' && e.code != 'identity') rethrow;
+        _cookies.clear();
+      }
+    }
+    if (password == null || password.isEmpty) {
+      throw const AusAuthException('session', 'Sign in with your college account to reconnect.');
+    }
+    return signInAndFetch(rollNumber: roll, password: password);
+  }
+
   /// Proves the credentials, then returns attendance + timetable.
   Future<AusSnapshot> signInAndFetch({
     required String rollNumber,
@@ -61,7 +88,7 @@ class AusPortal {
         rollNumber.trim().toUpperCase(),
         await _encryptPassword(password),
       );
-      _cookies.addAll(cookies);
+      _cookies..clear()..addAll(cookies);
 
       final sessionId = _cookies['ASP.NET_SessionId'];
       final frmAuth = _cookies['frmAuth'];
@@ -80,7 +107,11 @@ class AusPortal {
     // extension walks the same page before asking for the profile.
     await _sendRequest('GET', _studentMasterPath, followRedirects: true);
 
-    final attendance = await _fetchAttendance();
+    return _fetchSnapshot(rollNumber.trim().toUpperCase());
+  }
+
+  Future<AusSnapshot> _fetchSnapshot(String rollNumber) async {
+    final attendance = await _fetchAttendance(rollNumber);
     final timetable = await fetchTimetable(rollNumber.trim().toUpperCase())
         .catchError((_) => null);
 
@@ -153,12 +184,13 @@ class AusPortal {
       ),
       onLoadStop: (controller, url) async {
         if (completer.isCompleted) return;
-        final currentUrl = url?.toString() ?? '';
+        if (url == null || url.scheme != 'https' || url.host != _host || url.port != 443) return;
+        final currentUrl = url.path.toLowerCase();
 
-        if (currentUrl.contains('default.aspx')) {
+        if (currentUrl == _loginPath) {
           await _attemptLogin(controller, completer, rollNumber, encryptedPassword);
-        } else if (currentUrl.contains('StudentMaster.aspx')) {
-          await _extractSession(controller, currentUrl, completer, cleanup);
+        } else if (currentUrl == _studentMasterPath.toLowerCase()) {
+          await _extractSession(controller, url.toString(), completer, cleanup);
         }
       },
     );
@@ -206,15 +238,20 @@ class AusPortal {
       document.querySelector('iframe[src*="cloudflare"]') !== null
     ''');
     if (hasTurnstile == true) {
+      var verified = false;
       for (var i = 0; i < 30; i++) {
         if (completer.isCompleted) return;
         final token = await controller.evaluateJavascript(
           source:
               "var el = document.querySelector('[name=\"cf-turnstile-response\"]'); el ? el.value : '';",
         );
-        if (token != null && token.toString().isNotEmpty) break;
+        if (token != null && token.toString().isNotEmpty) {
+          verified = true;
+          break;
+        }
         await Future.delayed(const Duration(milliseconds: 500));
       }
+      if (!verified || completer.isCompleted) return;
     }
     if (completer.isCompleted) return;
 
@@ -285,16 +322,22 @@ class AusPortal {
   /// Reads the attendance table out of ShowStudentProfileNew — the same JSON-
   /// wrapped HTML fragment the extension parses, reached with the session
   /// cookies the WebView just earned.
-  Future<AusSnapshot> _fetchAttendance() async {
+  Future<AusSnapshot> _fetchAttendance(String expectedRoll) async {
     final profilePath = '$_prefix/Academics/StudentProfile.aspx?scrid=17';
     final profilePage = await _sendRequest('GET', profilePath, followRedirects: true);
 
-    final rollNoMatch = RegExp(
-      r'id="ctl00_CapPlaceHolder_txtRollNo"[^>]*value="([^"]+)"',
-    ).firstMatch(profilePage.body);
-    final rollNo = rollNoMatch?.group(1) ?? '';
-
-    final authToken = _cookies['AuthToken'] ?? _cookies['authtoken'] ?? '';
+    final page = html_parser.parse(profilePage.body);
+    final rollNo = page.querySelector(r'input[id$="txtRollNo"]')
+        ?.attributes['value']?.trim().toUpperCase();
+    if (profilePage.statusCode != 200 || rollNo == null || rollNo.isEmpty) {
+      throw const AusAuthException('session', 'Could not open the student profile.');
+    }
+    if (rollNo != expectedRoll && !expectedRoll.startsWith('AUS')) {
+      throw const AusAuthException('identity', 'The portal opened a different profile.');
+    }
+    final authToken = RegExp(r'''var\s+_tkn\s*=\s*['"]([^'"]+)['"]''')
+        .firstMatch(profilePage.body)?.group(1) ??
+        _cookies['AuthToken'] ?? _cookies['authtoken'] ?? '';
     final showResp = await _sendRequest(
       'POST',
       '$_prefix/Academics/studentprofile.aspx/ShowStudentProfileNew',
@@ -305,13 +348,13 @@ class AusPortal {
         'Origin': 'https://$_host',
         HttpHeaders.refererHeader: 'https://$_host$profilePath',
         'X-Requested-With': 'XMLHttpRequest',
-        'X-Auth-Token': authToken,
+        if (authToken.isNotEmpty) 'X-Auth-Token': authToken,
         'Accept': 'application/json, text/javascript, */*',
       },
     );
 
     if (showResp.statusCode == HttpStatus.unauthorized) {
-      throw const AusAuthException('invalid_credentials', _invalidCredentialsMessage);
+      throw const AusAuthException('session', 'The student profile session expired.');
     }
     if (showResp.statusCode != HttpStatus.ok) {
       throw const AusAuthException('portal_failed', _portalFailedMessage);
@@ -319,14 +362,23 @@ class AusPortal {
 
     String html;
     try {
-      html = (jsonDecode(showResp.body) as Map<String, dynamic>)['d'] as String? ?? '';
+      final envelope = jsonDecode(showResp.body);
+      html = envelope is String ? envelope : envelope['d'] as String? ?? '';
     } catch (_) {
       html = showResp.body;
     }
     if (html.isEmpty) {
       throw const AusAuthException('portal_failed', _emptyResponseMessage);
     }
-    return AusSnapshot.fromHtml(html);
+    final snapshot = AusSnapshot.fromHtml(html);
+    if (snapshot.rollNumber.toUpperCase() != rollNo ||
+        (expectedRoll != rollNo && snapshot.admissionNo.toUpperCase() != expectedRoll)) {
+      throw const AusAuthException('identity', 'Could not verify the student profile.');
+    }
+    if (snapshot.subjects.isEmpty) {
+      throw const AusAuthException('empty_attendance', 'No current attendance found.');
+    }
+    return snapshot;
   }
 
   /// Fetches the timetable from ShowTimeTables — the same AJAX endpoint the
@@ -409,6 +461,9 @@ class AusPortal {
           throw Exception('Portal redirected too many times');
         }
         uri = uri.resolve(location);
+        if (uri.origin != 'https://$_host') {
+          throw const AusAuthException('session', _portalFailedMessage);
+        }
         currentMethod = 'GET';
       }
     } finally {
@@ -446,14 +501,14 @@ class _PortalResponse {
 /// One subject's row from the profile attendance table.
 class AusSubjectAttendance {
   const AusSubjectAttendance({
+    this.code = '',
     required this.name,
     required this.held,
     required this.attended,
     required this.percentage,
   });
 
-  /// The portal prints a display name, not a code — AUS has no short codes in
-  /// this table, so the name is also what becomes the subject id slug.
+  final String code;
   final String name;
   final int held;
   final int attended;
@@ -691,19 +746,19 @@ class AusSnapshot {
   factory AusSnapshot.fromHtml(String html) {
     final bio = _parseBioData(html);
 
-    var tableHtml = html;
-    final reportMatch = RegExp(
-      r'<table[^>]*id=["'']tblReport["''][^>]*>(.*?)</table>',
-      caseSensitive: false,
-      dotAll: true,
-    ).firstMatch(html);
-    if (reportMatch != null) tableHtml = reportMatch.group(1) ?? html;
-
-    final rowMatches = RegExp(
-      r'<tr[^>]*>(.*?)</tr>',
-      caseSensitive: false,
-      dotAll: true,
-    ).allMatches(tableHtml);
+    final doc = html_parser.parse(html);
+    final scope = doc.querySelector('#divProfile_Present') ?? doc.body!;
+    // tblReport can wrap the entire profile. Select the innermost table
+    // containing the actual attendance header, excluding fees and past terms.
+    final tables = scope.querySelectorAll('table');
+    final table = tables.where((t) => t.querySelector('table') == null &&
+        t.querySelectorAll('tr').any((row) {
+          final labels = row.children.map((c) => c.text.trim().toLowerCase());
+          return labels.any((s) => s.contains('held')) &&
+              labels.any((s) => s.contains('attend') || s == 'present');
+        })).firstOrNull ?? scope.querySelector('table#tblReport') ??
+        (tables.length == 1 && doc.querySelector('#divProfile_BioData, #divProfile_Fees, #divProfile_Past') == null
+            ? tables.single : null);
 
     int? nameIdx;
     int? heldIdx;
@@ -712,25 +767,25 @@ class AusSnapshot {
 
     final subjects = <AusSubjectAttendance>[];
 
-    for (final row in rowMatches) {
-      final rowHtml = row.group(1) ?? '';
-      final cells = RegExp(
-        r'<t[dh][^>]*>(.*?)</t[dh]>',
-        caseSensitive: false,
-        dotAll: true,
-      )
-          .allMatches(rowHtml)
-          .map((c) => _cleanText(c.group(1) ?? ''))
-          .toList();
-
-      if (RegExp(r'<th\b', caseSensitive: false).hasMatch(rowHtml)) {
+    for (final row in table?.querySelectorAll('tr') ?? const <Never>[]) {
+      final cells = row.children.map((c) => _cleanText(c.text)).toList();
+      if (cells.isEmpty) continue;
+      if (cells.first.toLowerCase() == 'total') {
+        if (cells.length >= 4 &&
+            (int.tryParse(cells[cells.length - 3]) != subjects.fold<int>(0, (n, s) => n + s.held) ||
+             int.tryParse(cells[cells.length - 2]) != subjects.fold<int>(0, (n, s) => n + s.attended))) {
+          throw const AusAuthException('totals', 'Attendance rows do not match the portal total.');
+        }
+        break;
+      }
+      if (cells.any((c) => c.toLowerCase().contains('held'))) {
         for (var i = 0; i < cells.length; i++) {
           final lower = cells[i].toLowerCase().trim();
           if (lower.contains('subject') || lower.contains('course') || lower.contains('paper')) {
             nameIdx = i;
           } else if (lower.contains('held')) {
             heldIdx = i;
-          } else if (lower.contains('attend') && !lower.contains('attendance')) {
+          } else if (lower == 'present' || (lower.contains('attend') && !lower.contains('attendance'))) {
             attendedIdx = i;
           } else if (lower == '%' || lower.contains('percent')) {
             percentIdx = i;
@@ -791,8 +846,13 @@ class AusSnapshot {
         continue;
       }
 
+      if (held < 0 || attended < 0 || attended > held) {
+        throw const AusAuthException('counts', 'Invalid class counts from the portal.');
+      }
+      final course = RegExp(r'^([A-Za-z0-9]*\d[A-Za-z0-9]*)\s*-\s*(.+)$').firstMatch(name);
       subjects.add(AusSubjectAttendance(
-        name: name,
+        code: course?.group(1) ?? '',
+        name: course?.group(2) ?? name,
         held: held,
         attended: attended,
         percentage: percentage ?? 0.0,
@@ -823,7 +883,7 @@ class AusSnapshot {
 
     // The personal details table lives inside #divProfile_BioData
     final bioDivMatch = RegExp(
-      r'<div[^>]*id="divProfile_BioData"[^>]*>(.*?)</div>',
+      r'''<div[^>]*id=['"]divProfile_BioData['"][^>]*>(.*?)</div>''',
       caseSensitive: false,
       dotAll: true,
     ).firstMatch(html);
@@ -884,7 +944,7 @@ class AusSnapshot {
 
     // Photo: the <img> tag inside #divProfile_BioData
     final imgMatch = RegExp(
-      r'<div[^>]*id="divProfile_BioData"[^>]*>.*?<img[^>]+src="([^"]+)"',
+      r'''<div[^>]*id=['"]divProfile_BioData['"][^>]*>.*?<img[^>]+src=['"]([^'"]+)['"]''',
       caseSensitive: false,
       dotAll: true,
     ).firstMatch(html);

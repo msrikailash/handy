@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
+import 'package:handy/logic/attendance.dart';
+import 'package:handy/models/models.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -8,6 +11,37 @@ import 'package:handy/data/aus_portal.dart';
 /// student sees "no subjects" for half a semester.
 void main() {
   group('AusSnapshot.fromHtml', () {
+    test('matches the web extension fixture including nested tables', () {
+      final fixture = File('../extension/test/sample-response.json').readAsStringSync();
+      final snapshot = AusSnapshot.fromHtml(jsonDecode(fixture)['d'] as String);
+      expect(snapshot.rollNumber, isNotEmpty);
+      expect(snapshot.subjects, hasLength(8));
+      expect(snapshot.subjects.first.code, '2501IT05');
+      expect(snapshot.totalAttended, 183);
+      expect(snapshot.totalHeld, 260);
+      expect(roundPercentage(calculateAttendance(snapshot.totalAttended, snapshot.totalHeld)), 70.38);
+    });
+
+    test('60% attended excludes absences, fees and retired summaries', () {
+      final snapshot = AusSnapshot.fromHtml('''
+        <div id='divProfile_Present'><table>
+          <tr><td>Course</td><td>Held</td><td>Absent</td><td>Attend</td><td>%</td></tr>
+          <tr><td>CS1-Coding</td><td>10</td><td>4</td><td>6</td><td>60</td></tr>
+        </table></div><table><tr><td>Fee</td><td>90</td><td>0</td></tr></table>''');
+      final rows = activeSummaries([Subject.fromMap('cs1', {})], [
+        AttendanceSummary(subjectId: 'cs1', attended: snapshot.totalAttended, held: snapshot.totalHeld),
+        const AttendanceSummary(subjectId: 'old', attended: 2, held: 10),
+      ]);
+      expect(calculateAttendance(rows.single.attended, rows.single.held), 60);
+    });
+
+    test('rejects an incomplete report before import', () {
+      expect(() => AusSnapshot.fromHtml('''<table>
+        <tr><td>Subject</td><td>Held</td><td>Attend</td><td>%</td></tr>
+        <tr><td>Math</td><td>10</td><td>6</td><td>60</td></tr>
+        <tr><td>Total</td><td>20</td><td>15</td><td>75</td></tr>
+      </table>'''), throwsA(isA<AusAuthException>()));
+    });
     test('reads the header-labelled tblReport shape', () {
       const html = '''
       <div id='divProfile_Present'>

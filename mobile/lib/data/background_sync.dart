@@ -4,6 +4,8 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 
 import '../firebase_options.dart';
+import '../logic/attendance.dart';
+import '../logic/timetable.dart';
 import '../models/models.dart';
 import '../models/timetable_entry.dart';
 import 'repository.dart';
@@ -70,8 +72,9 @@ Future<void> refreshWidgetData(Repository repository) async {
   ]);
 
   final subjects = results[0] as List<Subject>;
-  final summaries = results[1] as List<AttendanceSummary>;
-  final entries = results[2] as List<TimetableEntry>;
+  final summaries = activeSummaries(subjects, results[1] as List<AttendanceSummary>);
+  final entries = withCrt(results[2] as List<TimetableEntry>,
+      activeSubjects: subjects.map((s) => s.id).toSet());
   final tasks = results[3] as List<Task>;
 
   await publishWidgetData(

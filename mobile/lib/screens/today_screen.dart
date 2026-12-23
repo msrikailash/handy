@@ -93,7 +93,7 @@ class _TodayScreenState extends State<TodayScreen> {
         // the greeting scrolls up under the status bar.
         bottom: false,
         child: RefreshIndicator(
-          onRefresh: state.refresh,
+          onRefresh: () => _syncAttendance(context, state),
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
@@ -360,7 +360,7 @@ class _AttendanceCardsState extends State<_AttendanceCards> {
         // guarantee of clipping for anyone who has turned font size up. Capped,
         // because past a point the card would push everything else off screen.
         SizedBox(
-          height: 208 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5),
+          height: 246 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5),
           child: PageView(
             controller: _pages,
             onPageChanged: (i) => setState(() => _index = i),
@@ -398,6 +398,19 @@ class _AttendanceCardsState extends State<_AttendanceCards> {
   }
 }
 
+Future<void> _syncAttendance(BuildContext context, AppState state) async {
+  if (state.syncing) return;
+  String message;
+  try {
+    message = await state.refresh();
+  } catch (_) {
+    message = 'Could not refresh attendance. Check your connection.';
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
 class _AttendanceHero extends StatelessWidget {
   const _AttendanceHero({required this.state});
 
@@ -405,15 +418,11 @@ class _AttendanceHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // The projection, not the raw import: between syncs the portal's figure is
-    // simply out of date, and a student who has been marking their classes
-    // knows more about their own attendance than it does. Falls back to the
-    // portal's own number when nothing has been marked.
     final projected = state.overallProjected;
-    final percent = projected.percent;
+    final percent = state.overallPercent;
     final colour = statusColour(percent);
-    final attended = projected.attended;
-    final held = projected.held;
+    final attended = state.summaries.fold<int>(0, (n, s) => n + s.attended);
+    final held = state.summaries.fold<int>(0, (n, s) => n + s.held);
     final canSkip = classesCanSkip(attended, held, SubjectsScreen.target);
     final needed = classesNeededForTarget(
       attended,
@@ -427,10 +436,14 @@ class _AttendanceHero extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'OVERALL ATTENDANCE',
-              style: Theme.of(context).textTheme.labelSmall,
-            ),
+            Row(children: [
+              Expanded(child: Text('OVERALL ATTENDANCE',
+                  style: Theme.of(context).textTheme.labelSmall)),
+              TextButton(
+                onPressed: state.syncing ? null : () => _syncAttendance(context, state),
+                child: Text(state.syncing ? 'Syncing…' : 'Sync now'),
+              ),
+            ]),
             const SizedBox(height: 10),
             Row(
               crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -476,7 +489,7 @@ class _AttendanceHero extends StatelessWidget {
                       // the record.
                       if (projected.isProjected)
                         Text(
-                          'estimated',
+                          'Est. ${projected.percent?.toStringAsFixed(2)}%',
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w700,
@@ -717,7 +730,7 @@ class _NextClassCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Then ${_shortName(afterSubject)} at ${after!.startTime}',
+                    'Then ${after!.first.isCrtSlot ? 'CRT' : _shortName(afterSubject)} at ${after!.startTime}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -1320,7 +1333,7 @@ class _TimelineRow extends StatelessWidget {
                           // Only once the class has started. Marking yourself
                           // present at a lecture that begins in three hours is
                           // a promise, not a record.
-                          if (!upcoming) ...[
+                          if (!upcoming && !block.first.isCrtSlot) ...[
                             const SizedBox(height: 10),
                             _MarkRow(block: block, state: state),
                           ],

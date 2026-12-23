@@ -111,25 +111,34 @@ class AusSync {
     return sameDay && last.hour < dayCompleteHour && at.hour >= dayCompleteHour;
   }
 
-  /// Re-scrapes with the saved credential and re-imports. Silent by design —
-  /// runs on app open; only a rejected password is worth acting on, and that
-  /// clears the saved credential rather than looping.
-  Future<bool> resync() async {
-    final roll = await _storage.read(key: _rollKey);
-    final password = await _storage.read(key: _passwordKey);
-    if (roll == null || password == null) return false;
+  /// Share the same portal request between startup and pull-to-refresh.
+  final _running = <String, Future<bool>>{};
+  String? refreshError;
 
+  Future<bool> resync({String? rollNumber}) async {
+    final roll = (rollNumber ?? await savedRoll)?.trim().toUpperCase();
+    if (roll == null || roll.isEmpty) return false;
+    return _running.putIfAbsent(roll, () => _resync(roll).whenComplete(() {
+      _running.remove(roll);
+    }));
+  }
+
+  Future<bool> _resync(String roll) async {
+    refreshError = null;
     try {
-      final snapshot = await _portal.signInAndFetch(rollNumber: roll, password: password);
       final user = _auth.currentUser;
-      if (user == null) return false;
+      if (user == null || user.email?.toLowerCase() != Repository.emailForRoll(roll).toLowerCase()) return false;
+      final password = await savedRoll == roll ? await savedPassword : null;
+      final snapshot = await _portal.refresh(rollNumber: roll, password: password);
+      if (_auth.currentUser?.uid != user.uid) return false;
       await _import(user.uid, roll, snapshot);
       await _storage.write(key: _lastSyncKey, value: DateTime.now().toIso8601String());
       return true;
-    } on AusAuthException catch (error) {
-      if (error.code == 'invalid_credentials') await forget();
+    } on AusAuthException catch (e) {
+      refreshError = e.message;
       return false;
     } catch (_) {
+      refreshError = 'Could not sync with the college. Check your connection.';
       return false;
     }
   }
@@ -224,17 +233,20 @@ class AusSync {
     var index = 0;
     for (final subject in snapshot.subjects) {
       index += 1;
-      final slug = _slugify(subject.name.isEmpty ? 'sl$index' : subject.name);
+      final slug = _slugify(subject.code.isEmpty ? 'sl$index' : subject.code);
       final subjectId = 'self-$uid-$slug';
-      importedIds.add(subjectId);
+      if (!importedIds.add(subjectId)) {
+        throw const AusAuthException('duplicate', 'Duplicate portal course code.');
+      }
 
       // Match by name to the timetable subject for extra fields.
       // Uses normalized comparison and substring fallback for robust matching.
       final normalizedName = _normalizeName(subject.name);
       AusTimetableSubject? timetableSubject;
       for (final tt in (snapshot.timetable?.subjects ?? <AusTimetableSubject>[])) {
+        if (subject.code.isNotEmpty && tt.code.toLowerCase() != subject.code.toLowerCase()) continue;
         final ttNormalized = _normalizeName(tt.name);
-        if (ttNormalized == normalizedName ||
+        if (subject.code.isNotEmpty || ttNormalized == normalizedName ||
             ttNormalized.contains(normalizedName) ||
             normalizedName.contains(ttNormalized)) {
           timetableSubject = tt;
@@ -243,8 +255,8 @@ class AusSync {
       }
 
       batch.set(_db.collection('subjects').doc(subjectId), {
-        'code': slug,
-        'portalCode': timetableSubject?.code ?? '',
+        'code': subject.code.isEmpty ? slug : subject.code,
+        'portalCode': timetableSubject?.code ?? subject.code,
         'name': subject.name,
         'shortName': timetableSubject?.shortName ??
             (subject.name.length > 18
@@ -288,7 +300,7 @@ class AusSync {
       // Also build a slug → id map for slug-based fallback matching.
       final slugToId = <String, String>{};
       for (final s in snapshot.subjects) {
-        final slug = _slugify(s.name.isEmpty ? 'sl${snapshot.subjects.indexOf(s) + 1}' : s.name);
+        final slug = _slugify(s.code.isEmpty ? 'sl${snapshot.subjects.indexOf(s) + 1}' : s.code);
         final id = 'self-$uid-$slug';
         subjectCodeToId[_normalizeName(s.name)] = id;
         slugToId[slug] = id;
@@ -318,8 +330,8 @@ class AusSync {
             : null;
         // Find the corresponding imported subject ID by matching the name.
         // Tries: exact normalized match → slug match → substring/contains.
-        String subjectId = '';
-        if (ttSubject != null) {
+        String subjectId = slugToId[_slugify(slot.subjectCode)] ?? '';
+        if (subjectId.isEmpty && ttSubject != null) {
           final normalizedName = _normalizeName(ttSubject.name);
           // 1) Exact normalized match.
           final byName = subjectCodeToId.entries

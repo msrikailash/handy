@@ -192,7 +192,9 @@ class Reminders {
     int leadMinutes,
   ) async {
     var id = 1000;
+    final scheduledCrt = <String>{};
     for (final entry in entries.where((e) => e.active)) {
+      if (entry.isCrtSlot && !scheduledCrt.add(entry.subjectId)) continue;
       final subject = subjectsById[entry.subjectId];
       final when = _nextOccurrence(entry.dayOfWeek, entry.startTime)
           .subtract(Duration(minutes: leadMinutes));
@@ -205,7 +207,7 @@ class Reminders {
 
       await _plugin.zonedSchedule(
         id: id++,
-        title: '${subject?.shortName ?? 'Class'} in $leadMinutes min',
+        title: '${subject?.shortName ?? (entry.subjectName.isEmpty ? 'Class' : entry.subjectName)} in $leadMinutes min',
         body: place.isEmpty ? entry.facultyName : place,
         scheduledDate: when,
         notificationDetails: const NotificationDetails(

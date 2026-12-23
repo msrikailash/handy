@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:home_widget/home_widget.dart';
 
 import '../logic/attendance.dart';
+import '../logic/campus.dart';
 import '../logic/planning.dart';
 import '../logic/timetable.dart';
 import '../main.dart';
@@ -150,8 +151,8 @@ class AppState extends ChangeNotifier {
               repository.collegeConfig(s.collegeId),
             ]);
             subjects = results[0] as List<Subject>;
-            summaries = results[1] as List<AttendanceSummary>;
-            entries = results[2] as List<TimetableEntry>;
+            summaries = activeSummaries(subjects, results[1] as List<AttendanceSummary>);
+            entries = withCrt(results[2] as List<TimetableEntry>, activeSubjects: subjectsById.keys.toSet());
             config = results[3] as CollegeConfig;
             await _afterDataChanged();
             unawaited(loadCodeForge());
@@ -195,35 +196,53 @@ class AppState extends ChangeNotifier {
   /// The student document and tasks are already live over snapshots; what
   /// genuinely needs pulling is the rest, which is fetched once and does not
   /// change under us.
-  Future<void> refresh() async {
+  Future<String>? _refreshing;
+  bool get syncing => _refreshing != null;
+
+  Future<String> refresh() {
+    final pending = _refreshing;
+    if (pending != null) return pending;
+    final task = _refresh().whenComplete(() {
+      _refreshing = null;
+      notifyListeners();
+    });
+    _refreshing = task;
+    notifyListeners();
+    return task;
+  }
+
+  Future<String> _refresh() async {
     final s = student;
-    if (s == null || s.semesterId.isEmpty) return;
+    if (s == null || s.semesterId.isEmpty) return 'Your profile is still loading.';
 
-    // A pull-to-refresh means "get me the current numbers". For a student whose
-    // college is read by scraping, re-reading Firestore alone cannot do that —
-    // nothing has put anything new there. This asks the portal first, and only
-    // when it is actually due, so holding the list open does not hammer it.
-    //
-    // Deliberately awaited: the spinner should still be turning while the
-    // college is being asked, otherwise the gesture looks finished and the
-    // numbers change a moment later on their own.
-    await portalAuth.resyncIfDue();
-    // AUS students sync from the phone itself; same gating, different path.
-    await ausSync.resyncIfDue();
+    // Only automatic sync is throttled. Always reload web imports even if
+    // the phone cannot renew its college session.
+    final aus = detectCampus(s.rollNumber) == Campus.aus ||
+        await ausSync.savedRoll == s.rollNumber;
+    final synced = aus
+        ? await ausSync.resync(rollNumber: s.rollNumber)
+        : await portalAuth.resync();
 
+    if (student?.rollNumber != s.rollNumber) return 'Account changed.';
     final results = await Future.wait([
       repository.subjects(s.semesterId),
       repository.summaries(),
       repository.timetableEntries(s.semesterId),
       repository.collegeConfig(s.collegeId),
     ]);
+    if (student?.rollNumber != s.rollNumber) return 'Account changed.';
     subjects = results[0] as List<Subject>;
-    summaries = results[1] as List<AttendanceSummary>;
-    entries = results[2] as List<TimetableEntry>;
+    summaries = activeSummaries(subjects, results[1] as List<AttendanceSummary>);
+    entries = withCrt(results[2] as List<TimetableEntry>, activeSubjects: subjectsById.keys.toSet());
     config = results[3] as CollegeConfig;
 
     await _afterDataChanged();
     notifyListeners();
+    if (!synced) {
+      final reason = aus ? ausSync.refreshError : null;
+      return '${reason ?? 'Portal refresh unavailable.'} Showing saved attendance.';
+    }
+    return 'Attendance synced · ${overallPercent?.toStringAsFixed(2) ?? '—'}%';
   }
 
   /// Fetches CodeForge attendance, if this student has any to fetch.

@@ -3,6 +3,55 @@ library;
 
 import '../models/timetable_entry.dart';
 
+extension InferredCrt on TimetableEntry {
+  bool get isCrtSlot => id.startsWith('local-crt:');
+}
+
+/// Derive CRT from one published week. Never persist inferred slots or use
+/// them to create attendance subjects.
+List<TimetableEntry> withCrt(List<TimetableEntry> entries, {Set<String>? activeSubjects}) {
+  final week = entries.where((e) => e.active && !e.isCrtSlot).toList();
+  final result = [...week];
+  for (final day in week.where((e) => e.type != 'break').map((e) => e.dayOfWeek).toSet()) {
+    final classes = entriesForDay(week, day);
+    final gaps = freePeriods(week.where((e) => e.type != 'break').toList(), day);
+    for (var i = 0; i + 2 < gaps.length; i++) {
+      final triple = gaps.sublist(i, i + 3);
+      bool adjacent(FreePeriod a, FreePeriod b) {
+        final interval = _minutesBetween(a.endTime, b.startTime);
+        return b.periodNo == a.periodNo + 1 && interval >= 0 && interval <= 15;
+      }
+      if (!adjacent(triple[0], triple[1]) || !adjacent(triple[1], triple[2])) continue;
+      final overlaps = classes.where((e) =>
+          e.startTime.compareTo(triple.last.endTime) < 0 &&
+          e.endTime.compareTo(triple.first.startTime) > 0).toList();
+      // Some retired rows survive with a stale subject ID and no period
+      // number. Only ignore these inside a confirmed three-period gap.
+      if (overlaps.any((e) => e.type == 'break' ||
+          (e.subjectId.isNotEmpty && (activeSubjects == null || activeSubjects.isEmpty ||
+              activeSubjects.contains(e.subjectId))) ||
+          e.subjectName.isNotEmpty || e.subjectCode.isNotEmpty || e.periodNo != null ||
+          e.startTime.compareTo(triple.first.startTime) < 0 ||
+          e.endTime.compareTo(triple.last.endTime) > 0)) {
+        continue;
+      }
+      result.removeWhere(overlaps.contains);
+      final version = classes.first.timetableVersionId;
+      final key = 'local-crt:$version:$day:${triple.first.periodNo}';
+      for (final slot in triple) {
+        result.add(TimetableEntry(
+          id: '$key:${slot.periodNo}', timetableVersionId: version, dayOfWeek: day,
+          startTime: slot.startTime, endTime: slot.endTime, subjectId: key,
+          subjectName: 'CRT', facultyName: '', room: null, block: null,
+          periodNo: slot.periodNo, strength: null, opted: null, type: 'activity', active: true,
+        ));
+      }
+      i += 2;
+    }
+  }
+  return result;
+}
+
 class FreePeriod {
   const FreePeriod({required this.periodNo, required this.startTime, required this.endTime});
   final int periodNo;
