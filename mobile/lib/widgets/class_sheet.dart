@@ -109,7 +109,7 @@ class _ClassSheet extends StatelessWidget {
                   DetailRow(label: 'Subject code', value: subject?.portalCode ?? entry.subjectCode),
                   DetailRow(label: 'Short name', value: subject?.shortName),
                   DetailRow(label: 'Faculty', value: entry.facultyName),
-                  DetailRow(label: 'Room', value: entry.room),
+                  DetailRow(label: 'Room', value: entry.room, boldValue: true),
                   DetailRow(label: 'Building', value: entry.block),
                   DetailRow(
                     label: 'Type',

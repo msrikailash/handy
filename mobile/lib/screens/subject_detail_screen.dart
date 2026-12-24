@@ -325,7 +325,7 @@ class SubjectDetailScreen extends StatelessWidget {
                     DetailRow(label: 'Subject code', value: subject.code),
                     DetailRow(label: 'Short name', value: subject.shortName),
                     DetailRow(label: 'Faculty', value: classes.first.facultyName),
-                    DetailRow(label: 'Room', value: classes.first.room),
+                    DetailRow(label: 'Room', value: classes.first.room, boldValue: true),
                     DetailRow(label: 'Building', value: classes.first.block),
                     DetailRow(label: 'Type', value: _typeLabel(classes.first.type)),
                     DetailRow(

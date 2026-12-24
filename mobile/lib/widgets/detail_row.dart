@@ -11,13 +11,17 @@ import 'package:flutter/material.dart';
 /// Shared between the class sheet and the subject page so the two describe the
 /// same subject in the same shape.
 class DetailRow extends StatelessWidget {
-  const DetailRow({super.key, required this.label, required this.value, this.last = false});
+  const DetailRow({super.key, required this.label, required this.value, this.last = false, this.boldValue = false});
 
   final String label;
   final String? value;
 
   /// Suppresses the divider — the card's own edge is the last boundary.
   final bool last;
+
+  /// Renders the value in a heavier weight so a room number like "RB-221"
+  /// stands out from the label text.
+  final bool boldValue;
 
   @override
   Widget build(BuildContext context) {
@@ -49,7 +53,10 @@ class DetailRow extends StatelessWidget {
               value!,
               // Wrapped values need the extra leading — two lines set solid
               // look like two separate rows.
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(height: 1.3),
+              style: Theme.of(context)
+                  .textTheme
+                  .titleMedium
+                  ?.copyWith(height: 1.3, fontWeight: boldValue ? FontWeight.w800 : null),
             ),
           ),
         ],

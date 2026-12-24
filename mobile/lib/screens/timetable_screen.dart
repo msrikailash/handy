@@ -488,7 +488,7 @@ class _ClassRow extends StatelessWidget {
                 runSpacing: 6,
                 children: [
                   if ((subject?.portalCode ?? entry.subjectCode).isNotEmpty) _Fact(icon: HugeIcons.strokeRoundedHashtag, text: subject?.portalCode ?? entry.subjectCode),
-                  if (place.isNotEmpty) _Fact(icon: HugeIcons.strokeRoundedLocation01, text: place),
+                  if (place.isNotEmpty) _Fact(icon: HugeIcons.strokeRoundedLocation01, text: place, bold: true),
                   if (entry.facultyName.isNotEmpty)
                     _Fact(icon: HugeIcons.strokeRoundedUser, text: entry.facultyName),
                   if (entry.opted != null && entry.strength != null)
@@ -530,10 +530,11 @@ class _ClassRow extends StatelessWidget {
 }
 
 class _Fact extends StatelessWidget {
-  const _Fact({required this.icon, required this.text});
+  const _Fact({required this.icon, required this.text, this.bold = false});
 
   final AppIconData icon;
   final String text;
+  final bool bold;
 
   @override
   Widget build(BuildContext context) {
@@ -552,7 +553,7 @@ class _Fact extends StatelessWidget {
             text,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: muted),
+            style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.w800 : null, color: muted),
           ),
         ),
       ],
