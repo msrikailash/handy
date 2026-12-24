@@ -54,6 +54,7 @@ class ProfileScreen extends StatelessWidget {
               sliver: SliverList.list(
                 children: [
                   _IdentityCard(student: student),
+                  if (student != null) const _WebsiteLink(),
                   const SizedBox(height: 12),
 
                   // The semester in three numbers. This is the only place in the
@@ -360,6 +361,117 @@ class ProfileScreen extends StatelessWidget {
 
 /// Photo, name, roll number. Tinted with the accent so the page opens with
 /// something that belongs to this student rather than another grey card.
+class _WebsiteLink extends StatefulWidget {
+  const _WebsiteLink();
+  @override
+  State<_WebsiteLink> createState() => _WebsiteLinkState();
+}
+
+class _WebsiteLinkState extends State<_WebsiteLink> {
+  bool busy = false;
+  Future<void> manage(AppState state) async {
+    final linked = state.websiteLinked;
+    final roll = state.student!.rollNumber;
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        String password = '';
+        return AlertDialog(
+          title: Text(linked ? 'Disconnect HandySync?' : 'Connect HandySync'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  linked
+                      ? 'Your website data stays online. This app will return to its original Handy records.'
+                      : 'Sign in with the HandySync website password for $roll. Create an account at handysync.vercel.app first if needed.',
+                ),
+                if (!linked) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Your website attendance and timetable load first. Existing phone tasks and class marks are copied once. Future college syncs update both devices.',
+                  ),
+                  TextField(
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(
+                      labelText: 'HandySync password',
+                    ),
+                    onChanged: (s) => password = s,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (linked || password.isNotEmpty) {
+                  Navigator.pop(context, password);
+                }
+              },
+              child: Text(linked ? 'Disconnect' : 'Connect'),
+            ),
+          ],
+        );
+      },
+    );
+    if (value == null || !mounted || state.student?.rollNumber != roll) return;
+    setState(() => busy = true);
+    String message;
+    try {
+      if (linked) {
+        await state.disconnectWebsite();
+      } else {
+        await state.connectWebsite(value);
+      }
+      message = linked ? 'HandySync disconnected.' : 'HandySync connected.';
+    } catch (_) {
+      message =
+          'Could not connect. Check your website password, account and network.';
+    }
+    if (!mounted) return;
+    setState(() => busy = false);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppStateScope.of(context);
+    final at = DateTime.tryParse(state.websiteCapture ?? '')?.toLocal();
+    return Card(
+      child: ListTile(
+        title: Text(
+          state.websiteLinked
+              ? 'HandySync connected'
+              : 'Connect HandySync website',
+        ),
+        subtitle: Text(
+          state.websiteError ??
+              (state.websiteLinked
+                  ? (at == null
+                        ? 'Attendance, timetable, tasks and class marks'
+                        : 'Portal capture: ${at.toString().substring(0, 16)}')
+                  : 'handysync.vercel.app'),
+        ),
+        trailing: busy
+            ? const CircularProgressIndicator()
+            : const Icon(Icons.chevron_right),
+        onTap: busy || state.syncing ? null : () => manage(state),
+      ),
+    );
+  }
+}
+
 class _IdentityCard extends StatelessWidget {
   const _IdentityCard({required this.student});
   final Student? student;

@@ -146,6 +146,8 @@ class AusSync {
   /// Share the same portal request between startup and pull-to-refresh.
   final _running = <String, Future<bool>>{};
   String? refreshError;
+  AusSnapshot? latestCapture;
+  DateTime? capturedAt;
 
   Future<bool> resync({String? rollNumber}) async {
     final roll = (rollNumber ?? await savedRoll)?.trim().toUpperCase();
@@ -173,7 +175,10 @@ class AusSync {
         password: password,
       );
       if (_auth.currentUser?.uid != user.uid) return false;
+      final captured = DateTime.now().toUtc();
       await _import(user.uid, roll, snapshot);
+      latestCapture = snapshot;
+      capturedAt = captured;
       await _storage.write(
         key: _lastSyncKey,
         value: DateTime.now().toIso8601String(),
@@ -192,6 +197,8 @@ class AusSync {
 
   /// Drops the saved credential. Called on sign-out and on rejection.
   Future<void> forget() async {
+    latestCapture = null;
+    capturedAt = null;
     await _portal.clearSession();
     await _storage.delete(key: _rollKey);
     await _storage.delete(key: _passwordKey);

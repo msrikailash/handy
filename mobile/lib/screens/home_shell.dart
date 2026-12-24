@@ -139,9 +139,23 @@ class _HomeShellState extends State<HomeShell> {
     // Handy to check a percentage did not ask to be told the network is slow.
     // A success reloads, because the numbers on screen just went stale.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final started = DateTime.now().toUtc();
+      final revision = appState.websiteLinked
+          ? appState.student?.updatedAt
+          : null;
       final resynced = await portalAuth.resyncIfDue();
       final ausResynced = await ausSync.resyncIfDue();
-      if ((resynced || ausResynced) && mounted) appState.load();
+      if ((resynced || ausResynced) && mounted) {
+        if (appState.websiteLinked) {
+          await appState.publishCollege(
+            started,
+            aus: ausResynced,
+            revision: revision,
+          );
+        } else {
+          await appState.load();
+        }
+      }
     });
 
     // Taps on a widget arrive as a URI. Handled here rather than in main()
@@ -164,7 +178,9 @@ class _HomeShellState extends State<HomeShell> {
     if (uri == null || !mounted) return;
     if (uri.host != 'deadline' || uri.path != '/new') return;
 
-    final deadlines = _visibleTabs.indexWhere((t) => t.tab == HandyTab.deadlines);
+    final deadlines = _visibleTabs.indexWhere(
+      (t) => t.tab == HandyTab.deadlines,
+    );
     if (deadlines < 0) return;
     setState(() => _index = deadlines);
     _pages.jumpToPage(deadlines);
@@ -198,9 +214,7 @@ class _HomeShellState extends State<HomeShell> {
       body: PageView(
         controller: _pages,
         onPageChanged: (i) => setState(() => _index = i),
-        children: [
-          for (final tab in tabs) _KeepAlive(child: tab.page),
-        ],
+        children: [for (final tab in tabs) _KeepAlive(child: tab.page)],
       ),
       bottomNavigationBar: _HandyNavBar(
         index: _index,
@@ -249,7 +263,8 @@ class _KeepAlive extends StatefulWidget {
   State<_KeepAlive> createState() => _KeepAliveState();
 }
 
-class _KeepAliveState extends State<_KeepAlive> with AutomaticKeepAliveClientMixin {
+class _KeepAliveState extends State<_KeepAlive>
+    with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
 
@@ -281,7 +296,11 @@ class _KeepAliveState extends State<_KeepAlive> with AutomaticKeepAliveClientMix
 /// nav bar that can tell you something is waiting is worth more than one that
 /// only routes.
 class _HandyNavBar extends StatefulWidget {
-  const _HandyNavBar({required this.index, required this.tabs, required this.onSelect});
+  const _HandyNavBar({
+    required this.index,
+    required this.tabs,
+    required this.onSelect,
+  });
 
   final int index;
   final List<_TabSpec> tabs;
@@ -291,7 +310,8 @@ class _HandyNavBar extends StatefulWidget {
   State<_HandyNavBar> createState() => _HandyNavBarState();
 }
 
-class _HandyNavBarState extends State<_HandyNavBar> with SingleTickerProviderStateMixin {
+class _HandyNavBarState extends State<_HandyNavBar>
+    with SingleTickerProviderStateMixin {
   static const _barHeight = 58.0;
   static const _markWidth = 26.0;
   static const _markHeight = 3.0;
@@ -332,13 +352,10 @@ class _HandyNavBarState extends State<_HandyNavBar> with SingleTickerProviderSta
     final state = AppStateScope.of(context);
 
     final now = DateTime.now();
-    final pending = state.tasks
-        .where((t) => !t.done)
-        .where((t) {
-          final u = getDeadline(t.dueDate, now).urgency;
-          return u == Urgency.overdue || u == Urgency.today;
-        })
-        .length;
+    final pending = state.tasks.where((t) => !t.done).where((t) {
+      final u = getDeadline(t.dueDate, now).urgency;
+      return u == Urgency.overdue || u == Urgency.today;
+    }).length;
 
     return Container(
       decoration: BoxDecoration(
@@ -367,7 +384,10 @@ class _HandyNavBarState extends State<_HandyNavBar> with SingleTickerProviderSta
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: const LinearGradient(
-                              colors: [HandyColors.orange, HandyColors.orangeDeep],
+                              colors: [
+                                HandyColors.orange,
+                                HandyColors.orangeDeep,
+                              ],
                             ),
                             borderRadius: BorderRadius.circular(999),
                           ),
@@ -420,8 +440,16 @@ class _HandyNavBarState extends State<_HandyNavBar> with SingleTickerProviderSta
     final tail = _tail.transform(t);
     final forward = _to >= _from;
 
-    final left = lerpDouble(fromCentre - half, toCentre - half, forward ? tail : lead)!;
-    final right = lerpDouble(fromCentre + half, toCentre + half, forward ? lead : tail)!;
+    final left = lerpDouble(
+      fromCentre - half,
+      toCentre - half,
+      forward ? tail : lead,
+    )!;
+    final right = lerpDouble(
+      fromCentre + half,
+      toCentre + half,
+      forward ? lead : tail,
+    )!;
     return (left, right - left);
   }
 }
@@ -456,7 +484,7 @@ class _NavTab extends StatelessWidget {
         child: InkResponse(
           onTap: onTap,
           radius: 42,
-child: TweenAnimationBuilder<double>(
+          child: TweenAnimationBuilder<double>(
             tween: Tween(begin: 0, end: selected ? 1 : 0),
             // easeOutBack overshoots past 1, which is where the settle comes
             // from. Colours clamp it; only the scale gets to overshoot.

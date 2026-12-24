@@ -7,6 +7,8 @@ import '../logic/attendance_marks.dart';
 import '../models/class_content.dart';
 import '../models/models.dart';
 import '../models/timetable_entry.dart';
+import 'handysync.dart';
+import 'shared_workspace.dart';
 
 /// Reads the current student's synced academic record and personal data.
 ///
@@ -44,7 +46,21 @@ class Repository {
     return (profile.data()?['semesterId'] as String?)?.isNotEmpty ?? false;
   }
 
-  Future<void> signOut() => _auth.signOut();
+  Future<void> signOut() async {
+    try {
+      await handySync.disconnect();
+    } finally {
+      await _auth.signOut();
+    }
+  }
+
+  Future<List<Row>> personalRows(String name) async {
+    final result = await _db
+        .collection(name)
+        .where('studentId', isEqualTo: _uid)
+        .get(const GetOptions(source: Source.server));
+    return result.docs.map((d) => {...d.data(), 'id': d.id}).toList();
+  }
 
   Stream<Student?> watchStudent() => _db
       .collection('students')
@@ -239,7 +255,7 @@ class Repository {
     int? leadDays,
   }) async {
     final now = DateTime.now().toIso8601String();
-    final doc = await _db.collection('tasks').add({
+    final data = <String, dynamic>{
       'studentId': _uid,
       'title': title.trim(),
       'notes': notes.trim(),
@@ -258,8 +274,27 @@ class Repository {
       'completedAt': null,
       'createdAt': now,
       'updatedAt': now,
+    };
+    if (handySync.linked(_uid)) {
+      final id = _db.collection('tasks').doc().id;
+      await handySync.change(
+        _uid,
+        (w) => w.rows['tasks/$id'] = {...data, 'studentId': w.uid},
+      );
+      return id;
+    }
+    return (await _db.collection('tasks').add(data)).id;
+  }
+
+  Future<void> _editTask(String id, Row edits) async {
+    if (!handySync.linked(_uid)) {
+      return _db.collection('tasks').doc(id).update(edits);
+    }
+    await handySync.change(_uid, (w) {
+      final task = w.rows['tasks/$id'] as Row?;
+      if (task == null) throw StateError('This task was removed.');
+      task.addAll(edits);
     });
-    return doc.id;
   }
 
   /// Edits an existing deadline. Only the fields passed are written, so this
@@ -283,7 +318,7 @@ class Repository {
     int? leadDays,
     bool clearLeadDays = false,
   }) async {
-    await _db.collection('tasks').doc(taskId).update({
+    await _editTask(taskId, {
       if (title != null) 'title': title.trim(),
       if (notes != null) 'notes': notes.trim(),
       if (kind != null) 'kind': kind.name,
@@ -329,7 +364,7 @@ class Repository {
   /// occurrence has to be done again from the start.
   Future<void> setTaskDone(String taskId, bool done, {Task? task}) async {
     final now = DateTime.now().toIso8601String();
-    await _db.collection('tasks').doc(taskId).update({
+    await _editTask(taskId, {
       'done': done,
       'completedAt': done ? now : null,
       'updatedAt': now,
@@ -364,8 +399,12 @@ class Repository {
         TaskRepeat.none => from,
       };
 
-  Future<void> deleteTask(String taskId) =>
-      _db.collection('tasks').doc(taskId).delete();
+  Future<void> deleteTask(String taskId) async {
+    if (!handySync.linked(_uid)) {
+      return _db.collection('tasks').doc(taskId).delete();
+    }
+    await handySync.change(_uid, (w) => w.rows.remove('tasks/$taskId'));
+  }
 
   /// How many notifications the student has not opened.
   ///
@@ -415,6 +454,29 @@ class Repository {
     required MarkStatus? status,
   }) async {
     final day = date.toIso8601String().substring(0, 10);
+    if (handySync.linked(_uid)) {
+      await handySync.change(_uid, (w) {
+        final id = AttendanceMark.idFor(w.uid, subjectId, day, startTime);
+        w.rows.remove(
+          'attendanceMarks/${AttendanceMark.legacyIdFor(w.uid, subjectId, day, startTime)}',
+        );
+        if (status == null) {
+          w.rows.remove('attendanceMarks/$id');
+        } else {
+          w.rows['attendanceMarks/$id'] = {
+            'id': id,
+            'studentId': w.uid,
+            'subjectId': subjectId,
+            'date': day,
+            'startTime': startTime,
+            'periods': periods,
+            'status': status.name,
+            'updatedAt': DateTime.now().toUtc().toIso8601String(),
+          };
+        }
+      });
+      return;
+    }
     final marks = _db.collection('attendanceMarks');
     final ref = marks.doc(
       AttendanceMark.idFor(_uid, subjectId, day, startTime),

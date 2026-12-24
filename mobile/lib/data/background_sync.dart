@@ -9,6 +9,7 @@ import '../logic/timetable.dart';
 import '../models/models.dart';
 import '../models/timetable_entry.dart';
 import 'repository.dart';
+import 'handysync.dart';
 import 'widget_publish.dart';
 
 /// Message types that mean the widgets are now showing something out of date.
@@ -63,6 +64,42 @@ Future<void> handleBackgroundMessage(RemoteMessage message) async {
 Future<void> refreshWidgetData(Repository repository) async {
   final student = await repository.watchStudent().first;
   if (student == null || student.semesterId.isEmpty) return;
+  if (await handySync.restore(
+    student.id,
+    student.rollNumber.trim().toUpperCase(),
+  )) {
+    // A legacy push must not overwrite newer HandySync widget contents.
+    final w = await handySync
+        .watch(student.id)
+        .first
+        .timeout(const Duration(seconds: 12));
+    final sharedSubjects = {
+      for (final e in w.collection('subjects'))
+        if (e.value['active'] == true)
+          e.key: Subject.fromMap(e.key, {
+            ...e.value,
+            'portalCode': e.value['code'],
+          }),
+    };
+    final sharedTotals = activeSummaries(sharedSubjects.values.toList(), [
+      for (final e in w.collection('attendanceSummaries'))
+        if (e.value['studentId'] == w.uid) AttendanceSummary.fromMap(e.value),
+    ]);
+    final sharedTasks = [
+      for (final e in w.collection('tasks'))
+        if (e.value['studentId'] == w.uid) Task.fromMap(e.key, e.value),
+    ]..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+    await publishWidgetData(
+      entries: withCrt([
+        for (final e in w.collection('timetableEntries'))
+          if (e.value['active'] == true) TimetableEntry.fromMap(e.key, e.value),
+      ], activeSubjects: sharedSubjects.keys.toSet()),
+      subjectsById: sharedSubjects,
+      summaries: sharedTotals,
+      tasks: sharedTasks,
+    );
+    return;
+  }
 
   final results = await Future.wait([
     repository.subjects(student.semesterId),
@@ -72,9 +109,14 @@ Future<void> refreshWidgetData(Repository repository) async {
   ]);
 
   final subjects = results[0] as List<Subject>;
-  final summaries = activeSummaries(subjects, results[1] as List<AttendanceSummary>);
-  final entries = withCrt(results[2] as List<TimetableEntry>,
-      activeSubjects: subjects.map((s) => s.id).toSet());
+  final summaries = activeSummaries(
+    subjects,
+    results[1] as List<AttendanceSummary>,
+  );
+  final entries = withCrt(
+    results[2] as List<TimetableEntry>,
+    activeSubjects: subjects.map((s) => s.id).toSet(),
+  );
   final tasks = results[3] as List<Task>;
 
   await publishWidgetData(

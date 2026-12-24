@@ -16,6 +16,8 @@ class Student {
     required this.collegeId,
     required this.photoUrl,
     required this.profileComplete,
+    this.admissionNo,
+    this.semesterLabel,
     this.updatedAt,
   });
 
@@ -30,6 +32,8 @@ class Student {
   final String collegeId;
   final String? photoUrl;
   final bool profileComplete;
+  final String? admissionNo;
+  final String? semesterLabel;
 
   /// ISO timestamp of the last write, which for these documents means the last
   /// sync from the portal. Used as the cut-off for self-marked attendance, so
@@ -48,6 +52,8 @@ class Student {
     collegeId: d['collegeId'] as String? ?? '',
     photoUrl: d['photoUrl'] as String?,
     profileComplete: d['profileComplete'] as bool? ?? false,
+    admissionNo: d['admissionNo'] as String?,
+    semesterLabel: d['semesterLabel'] as String?,
     updatedAt: d['updatedAt'] as String?,
   );
 }

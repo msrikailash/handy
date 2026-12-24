@@ -12,6 +12,9 @@ import '../models/models.dart';
 import '../models/hub_attendance.dart';
 import '../models/timetable_entry.dart';
 import 'widget_publish.dart';
+import 'handysync.dart';
+import 'shared_workspace.dart';
+import '../logic/attendance_marks.dart';
 
 /// Everything the three tabs read, loaded once.
 ///
@@ -64,6 +67,195 @@ class AppState extends ChangeNotifier {
   StreamSubscription<List<Task>>? _tasksSub;
   StreamSubscription<List<AttendanceMark>>? _marksSub;
   StreamSubscription<int>? _unreadSub;
+  StreamSubscription<SharedWorkspace>? _webSub;
+  Student? _collegeStudent;
+  bool get websiteLinked => handySync.linked(_loadedUid);
+  String? websiteError;
+  String? websiteCapture;
+
+  void _watchWeb(String uid) {
+    unawaited(_webSub?.cancel());
+    _webSub = handySync
+        .watch(uid)
+        .listen(
+          (workspace) {
+            try {
+              _applyWeb(uid, workspace);
+            } catch (_) {
+              websiteError = 'Could not read the shared workspace.';
+              loading = false;
+              notifyListeners();
+            }
+          },
+          onError: (Object _) {
+            if (uid != _loadedUid) return;
+            websiteError =
+                'Website unavailable. Check your connection or reconnect.';
+            loading = false;
+            notifyListeners();
+          },
+        );
+  }
+
+  void _applyWeb(String uid, SharedWorkspace w) {
+    final base = _collegeStudent;
+    if (!handySync.linked(uid) ||
+        base == null ||
+        base.id != uid ||
+        !w.hasAcademics) {
+      return;
+    }
+    final sharedSubjects = [
+      for (final e in w.collection('subjects'))
+        if (e.value['active'] == true)
+          Subject.fromMap(e.key, {...e.value, 'portalCode': e.value['code']}),
+    ];
+    final sharedTotals = activeSummaries(sharedSubjects, [
+      for (final e in w.collection('attendanceSummaries'))
+        if (e.value['studentId'] == w.uid) AttendanceSummary.fromMap(e.value),
+    ]);
+    if (sharedSubjects.isEmpty ||
+        sharedTotals.length != sharedSubjects.length) {
+      throw StateError('Incomplete record');
+    }
+    final sharedEntries = withCrt([
+      for (final e in w.collection('timetableEntries'))
+        if (e.value['active'] == true) TimetableEntry.fromMap(e.key, e.value),
+    ], activeSubjects: sharedSubjects.map((s) => s.id).toSet());
+    final sharedTasks = [
+      for (final e in w.collection('tasks'))
+        if (e.value['studentId'] == w.uid) Task.fromMap(e.key, e.value),
+    ]..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+    final sharedMarks = dedupeMarks([
+      for (final e in w.collection('attendanceMarks'))
+        if (e.value['studentId'] == w.uid)
+          AttendanceMark.fromMap(e.key, e.value),
+    ]);
+    student = Student.fromMap(uid, {
+      ...w.profile!,
+      'photoUrl': base.photoUrl,
+      'semesterId': base.semesterId,
+      'collegeId': base.collegeId,
+    });
+    subjects = sharedSubjects;
+    summaries = sharedTotals;
+    entries = sharedEntries;
+    tasks = sharedTasks;
+    marks = sharedMarks;
+    websiteCapture = w.profile?['portalCapturedAt'] as String?;
+    websiteError = null;
+    loading = false;
+    notifyListeners();
+    unawaited(_afterDataChanged().catchError((_) {}));
+  }
+
+  Future<void> connectWebsite(String password) async {
+    final s = _collegeStudent;
+    if (s == null || s.id != repository.currentUid) {
+      throw StateError('Profile not ready');
+    }
+    final roll = s.rollNumber.trim().toUpperCase();
+    final courses = List<Subject>.of(subjects);
+    final totals = List<AttendanceSummary>.of(summaries);
+    await handySync.connect(s.id, roll, password);
+    try {
+      final personal = await Future.wait([
+        repository.personalRows('tasks'),
+        repository.personalRows('attendanceMarks'),
+      ]);
+      final rawEntries = await repository.timetableEntries(s.semesterId);
+      final workspace = await handySync.change(s.id, (w) {
+        w.publish(
+          s,
+          courses,
+          totals,
+          rawEntries,
+          DateTime.tryParse(s.updatedAt ?? '') ?? DateTime.now(),
+          initial: true,
+        );
+        w.seedPersonal(personal.first, personal.last, {
+          for (final c in courses) c.id: c.code,
+        });
+      });
+      _applyWeb(s.id, workspace);
+      _watchWeb(s.id);
+    } catch (_) {
+      await handySync.disconnect();
+      rethrow;
+    }
+  }
+
+  Future<void> disconnectWebsite() async {
+    await _webSub?.cancel();
+    await handySync.disconnect();
+    _loadedUid = null;
+    await load();
+  }
+
+  Future<String> publishCollege(
+    DateTime started, {
+    required bool aus,
+    String? revision,
+  }) async {
+    final base = _collegeStudent;
+    if (base == null || !websiteLinked) return 'Website not connected.';
+    try {
+      final s = await repository.watchStudent().first;
+      if (s == null || s.id != base.id || s.rollNumber != base.rollNumber) {
+        throw StateError('Account changed');
+      }
+      final records = await Future.wait([
+        repository.subjects(s.semesterId),
+        repository.summaries(),
+        repository.timetableEntries(s.semesterId),
+      ]);
+      final courses = records[0] as List<Subject>;
+      final totals = activeSummaries(
+        courses,
+        records[1] as List<AttendanceSummary>,
+      );
+      var periods = records[2] as List<TimetableEntry>;
+      if (aus) {
+        final fresh = ausSync.latestCapture;
+        if (fresh == null ||
+            fresh.totalAttended !=
+                totals.fold<int>(0, (n, r) => n + r.attended) ||
+            fresh.totalHeld != totals.fold<int>(0, (n, r) => n + r.held)) {
+          throw StateError('Incomplete capture');
+        }
+        final slots = fresh.timetable?.slots ?? [];
+        periods = periods
+            .where(
+              (e) => slots.any(
+                (slot) =>
+                    slot.dayOfWeek == e.dayOfWeek &&
+                    slot.startTime == e.startTime &&
+                    slot.periodNo == e.periodNo,
+              ),
+            )
+            .toList();
+      }
+      final captured = aus ? ausSync.capturedAt ?? started : started;
+      final w = await handySync.change(
+        s.id,
+        (w) => w.publish(
+          s,
+          courses,
+          totals,
+          periods,
+          captured,
+          expectedRevision: revision,
+        ),
+      );
+      _applyWeb(s.id, w);
+      return 'App and website synced · ${overallPercent?.toStringAsFixed(2)}%';
+    } catch (_) {
+      websiteError =
+          'College refreshed, but the website could not update. Check the connection and subject list, then retry.';
+      notifyListeners();
+      return websiteError!;
+    }
+  }
 
   /// Which account the fields above belong to. Changed when a different
   /// student signs in, so the previous student's numbers are not shown while
@@ -142,7 +334,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> load() async {
     final uid = repository.currentUid;
+    await _webSub?.cancel();
     if (uid != _loadedUid) {
+      _collegeStudent = null;
+      websiteError = null;
+      websiteCapture = null;
       _loadedUid = uid;
       student = null;
       subjects = [];
@@ -168,9 +364,31 @@ class AppState extends ChangeNotifier {
       await _unreadSub?.cancel();
 
       _studentSub = repository.watchStudent().listen((s) async {
+        if (uid == null || uid != repository.currentUid || s?.id != uid) return;
+        _collegeStudent = s;
+        student ??= s;
         try {
-          student = s;
           if (s != null && s.semesterId.isNotEmpty) {
+            if (await handySync.restore(
+              uid,
+              s.rollNumber.trim().toUpperCase(),
+            )) {
+              if (uid != repository.currentUid) return;
+              _watchWeb(uid);
+              loading = false;
+              notifyListeners();
+              try {
+                final college = await repository.collegeConfig(s.collegeId);
+                if (uid == repository.currentUid) {
+                  config = college;
+                  notifyListeners();
+                }
+              } catch (_) {
+                // A missing legacy college document must not hide shared attendance.
+              }
+              return;
+            }
+            student = s;
             // Subjects, summaries and the timetable all hang off the student's
             // semester, so they can't be fetched until it arrives.
             final results = await Future.wait([
@@ -179,6 +397,7 @@ class AppState extends ChangeNotifier {
               repository.timetableEntries(s.semesterId),
               repository.collegeConfig(s.collegeId),
             ]);
+            if (uid != repository.currentUid || websiteLinked) return;
             subjects = results[0] as List<Subject>;
             summaries = activeSummaries(
               subjects,
@@ -193,19 +412,22 @@ class AppState extends ChangeNotifier {
             unawaited(loadCodeForge());
           }
         } catch (e) {
-          // Silently handle errors in student listener
+          websiteError =
+              'Unable to load the full academic record. Check your network and retry.';
         }
         loading = false;
         notifyListeners();
       });
 
       _tasksSub = repository.watchTasks().listen((t) async {
+        if (websiteLinked || uid != repository.currentUid) return;
         tasks = t;
         await _afterDataChanged();
         notifyListeners();
       });
 
       _marksSub = repository.watchMarks().listen((m) {
+        if (websiteLinked || uid != repository.currentUid) return;
         marks = m;
         notifyListeners();
       });
@@ -257,11 +479,24 @@ class AppState extends ChangeNotifier {
     final aus =
         detectCampus(s.rollNumber) == Campus.aus ||
         await ausSync.savedRoll == s.rollNumber;
+    final started = DateTime.now().toUtc();
     final synced = aus
         ? await ausSync.resync(rollNumber: s.rollNumber)
         : await portalAuth.resync();
 
     if (student?.rollNumber != s.rollNumber) return 'Account changed.';
+    if (websiteLinked) {
+      if (synced) {
+        return publishCollege(started, aus: aus, revision: s.updatedAt);
+      }
+      try {
+        final w = await handySync.change(s.id, (_) {});
+        _applyWeb(s.id, w);
+        return 'Portal unavailable. Loaded saved HandySync data.';
+      } catch (_) {
+        return 'Portal and website unavailable. Showing saved attendance.';
+      }
+    }
     final results = await Future.wait([
       repository.subjects(s.semesterId),
       repository.summaries(),
@@ -396,6 +631,9 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _webSub?.cancel();
+    _marksSub?.cancel();
+    _unreadSub?.cancel();
     _studentSub?.cancel();
     _tasksSub?.cancel();
     super.dispose();

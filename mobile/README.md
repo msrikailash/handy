@@ -1,6 +1,19 @@
 # handy
 
-A new Flutter project.
+## HandySync website
+
+Open Profile → Connect HandySync website. Sign in with the HandySync password
+for the same roll number at https://handysync.vercel.app. The two Firebase
+sessions are separate; the website never receives the college password.
+
+The first link uses existing website attendance and timetable if available,
+otherwise it seeds them from the app. Phone tasks and self-marked attendance
+are copied once. While linked, task and mark edits use the shared workspace.
+Home → Sync now fetches college totals and publishes them. If a subject
+disappears, review the semester change on the website before replacing it.
+Disconnecting or signing out returns to the original Handy records without
+deleting the website workspace. Coding profiles, notification preferences
+and leave requests remain separate.
 
 ## Getting Started
 
