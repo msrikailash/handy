@@ -22,6 +22,13 @@ import {
   pruneAttendanceChanges,
 } from "./attendanceHistory.js";
 import { syncSnapshotToCloud } from "./cloudSync.js";
+import {
+  getHandysyncLink,
+  getHandysyncStatus,
+  linkHandysyncAccount,
+  syncSnapshotToHandysync,
+  unlinkHandysyncAccount,
+} from "./handysyncSync.js";
 import { checkForUpdate, dismissUpdate, getStoredUpdate } from "./updateCheck.js";
 
 /** How often to ask appUpdates whether a newer extension build exists. */
@@ -271,15 +278,52 @@ async function syncNow() {
     return { ok: false, error: "no_roll_number" };
   }
 
+  // Original Handy account (handy.vijayaapardhu.dev).
+  let handyResult = null;
+  let handyError = null;
   try {
-    const result = await syncSnapshotToCloud(snapshot);
-    await setBadge("✓", "#16a34a");
-    return { ok: true, ...result };
+    handyResult = await syncSnapshotToCloud(snapshot);
   } catch (error) {
+    handyError = error;
     console.warn("[Handy] cloud sync failed:", error);
-    await setBadge("!", "#dc2626", 0);
-    return { ok: false, error: error?.code ?? String(error?.message ?? error) };
   }
+
+  // HandySync website account (handysync.vercel.app) — only when this roll
+  // number has been linked from the popup; otherwise a silent no-op.
+  let handysync = null;
+  try {
+    const result = await syncSnapshotToHandysync(snapshot);
+    if (result) handysync = { ok: true, ...result };
+  } catch (error) {
+    handysync = { ok: false, error: error?.message ?? String(error), code: error?.code ?? null };
+    console.warn("[Handy] HandySync website sync failed:", error);
+  }
+
+  const handysyncFailed = handysync?.ok === false;
+  const handysyncOk = handysync?.ok === true;
+
+  if (handyResult) {
+    await setBadge(handysyncFailed ? "!" : "✓", handysyncFailed ? "#f59e0b" : "#16a34a");
+    return { ok: true, ...handyResult, handysync };
+  }
+  if (handysyncOk) {
+    // The website was updated even though the original Handy account wasn't.
+    await setBadge("✓", "#16a34a");
+    return {
+      ok: true,
+      uid: handysync.uid,
+      subjectCount: handysync.subjectCount,
+      slotCount: handysync.slotCount,
+      handysync,
+      handyUnavailable: true,
+    };
+  }
+  await setBadge("!", "#dc2626", 0);
+  return {
+    ok: false,
+    error: handyError?.code ?? handyError?.message ?? handysync?.error ?? "sync_failed",
+    handysync,
+  };
 }
 
 async function retryPendingSync() {
@@ -439,6 +483,7 @@ async function buildStatus() {
     ok: true,
     snapshot,
     attendanceChanges,
+    handysync: await getHandysyncStatus(rollNumber),
     password: ACCOUNT_PASSWORD,
     account: account
       ? {
@@ -463,6 +508,47 @@ async function handlePopupMessage(message) {
 
     case "GET_STATUS":
       return buildStatus();
+
+    /**
+     * Links the HandySync website account for the captured roll number.
+     * The password is used once to obtain a refresh token and is never
+     * stored. On success the stored snapshot is pushed to the website right
+     * away so the student does not have to wait for another capture.
+     */
+    case "LINK_HANDYSYNC": {
+      const snapshot = await getStoredSnapshot();
+      const rollNumber = String(message.rollNumber ?? snapshot?.rollNumber ?? "").trim().toUpperCase();
+      if (!rollNumber) return { ...(await buildStatus()), handysyncResult: { ok: false, error: "Capture your profile first." } };
+      if (snapshot?.rollNumber && rollNumber !== String(snapshot.rollNumber).trim().toUpperCase()) {
+        return {
+          ...(await buildStatus()),
+          handysyncResult: { ok: false, error: "That roll number does not match the captured profile." },
+        };
+      }
+      try {
+        await linkHandysyncAccount(rollNumber, message.password);
+      } catch (error) {
+        return {
+          ...(await buildStatus()),
+          handysyncResult: { ok: false, error: error?.message ?? String(error) },
+        };
+      }
+      const syncResult = snapshot ? await syncNow() : null;
+      return {
+        ...(await buildStatus()),
+        handysyncResult: {
+          ok: syncResult ? Boolean(syncResult.handysync?.ok || syncResult.ok) : true,
+          error: syncResult?.handysync?.ok === false ? syncResult.handysync.error : undefined,
+        },
+      };
+    }
+
+    case "UNLINK_HANDYSYNC": {
+      const snapshot = await getStoredSnapshot();
+      const rollNumber = String(snapshot?.rollNumber ?? message.rollNumber ?? "").trim().toUpperCase();
+      if (rollNumber) await unlinkHandysyncAccount(rollNumber);
+      return buildStatus();
+    }
 
     case "SYNC_NOW": {
       // Try to read fresh data from the portal first; only push the stored

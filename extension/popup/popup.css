@@ -404,3 +404,16 @@ button.ghost:hover:not(:disabled) {
   font-size: 11px;
   color: var(--faint);
 }
+
+/* Hint under the HandySync account inputs — wraps unlike the bar's span. */
+.bar.column .hs-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.bar input[readonly] {
+  opacity: 0.75;
+}

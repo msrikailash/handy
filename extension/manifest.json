@@ -26,6 +26,7 @@
     "https://info.aec.edu.in/*",
     "https://handy-aus.vercel.app/*",
     "https://handy.vijayaapardhu.dev/*",
+    "https://handysync.vercel.app/*",
     "https://identitytoolkit.googleapis.com/*",
     "https://securetoken.googleapis.com/*",
     "https://firestore.googleapis.com/*"
@@ -71,6 +72,7 @@
     "matches": [
       "https://handy-aus.vercel.app/*",
       "https://handy.vijayaapardhu.dev/*",
+      "https://handysync.vercel.app/*",
       "http://localhost:5173/*",
       "http://127.0.0.1:5173/*"
     ]

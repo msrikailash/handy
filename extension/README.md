@@ -113,6 +113,46 @@ The Handy web app has **no signup screen** — this extension is the only thing
 that can create an account. A student who has never run it has nothing to sign
 in to.
 
+## HandySync website (handysync.vercel.app)
+
+The extension can also mirror every captured portal snapshot into the student's
+own account on the **HandySync** website (`https://handysync.vercel.app`), so
+the website shows the same attendance and timetable without anyone copying a
+file.
+
+- The HandySync site stores each student's whole workspace — profile, subjects,
+  attendance summaries, timetable, tasks, leaves — as one Firestore document,
+  `workspaces/{uid}`, whose `data` field is a JSON string of `{ "path/id": row }`
+  (`src/local/store.ts` in the website repo). The extension reads that document,
+  swaps in the freshly-imported profile/subjects/summaries/timetable/daily
+  records, and writes it back — leaving the student's tasks, leaves, plan and
+  settings untouched. `extension/src/handysyncSync.js` does the merge and push.
+- Linking is one-time: enter the roll number and the **HandySync password**
+  (chosen on handysync.vercel.app) in the extension popup. The extension signs
+  in once with Identity Toolkit, then keeps only a refresh token in
+  `chrome.storage.local` — the password itself is never stored.
+- After linking, every capture (page capture or manual **Sync**) is pushed to
+  the HandySync account for that roll number. The popup shows the link status,
+  last sync time, and any error.
+- The roll number must match the captured profile — the extension refuses to
+  link a different student's HandySync account to this capture.
+
+To link:
+
+1. Create an account on handysync.vercel.app with your roll number and a
+   password only you know.
+2. Log into `info.aec.edu.in` and open your Student Profile so the extension
+   captures it.
+3. Click the extension icon → enter your roll number and HandySync password →
+   **Link**. The popup syncs the captured data to your HandySync account right
+   away.
+4. The next time you open handysync.vercel.app on any device, your attendance
+   and timetable are already there.
+
+`manifest.json` lists `https://handysync.vercel.app/*` in both
+`host_permissions` and `externally_connectable`, so the extension can call the
+Firebase REST APIs and the website can message the extension back.
+
 ## Automatic timetable capture
 
 The timetable only hits the network when something is chosen on

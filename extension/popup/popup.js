@@ -11,6 +11,10 @@ let status = null;
 let refreshFailed = false;
 /** Set when attendance refreshed but the timetable capture didn't land. */
 let timetableRefreshFailed = false;
+/** Error from the last attempt to link the HandySync website account. */
+let handysyncError = "";
+/** True while a link request is in flight, so the button can show progress. */
+let handysyncBusy = false;
 
 async function load() {
   status = await chrome.runtime.sendMessage({ type: "GET_STATUS" });
@@ -62,13 +66,102 @@ function render() {
 
     ${changesSection(status?.attendanceChanges ?? [])}
 
+    ${handysyncSection()}
+
     <button id="openBtn" type="button" class="primary">Open Handy</button>
     <p class="signin">Sign in with <b>${escapeHtml(snapshot.rollNumber ?? "")}</b></p>
   `;
 
   document.getElementById("openBtn").addEventListener("click", () => chrome.tabs.create({ url: HANDY_URL }));
   document.getElementById("syncBtn")?.addEventListener("click", sync);
+  wireHandysync();
   wireUpdateBanner();
+}
+
+/**
+ * HandySync website account controls: link once with the roll number and the
+ * password chosen on handysync.vercel.app, then every capture mirrors into
+ * that account's workspace and the website loads it on its next refresh.
+ */
+function handysyncSection() {
+  const hs = status?.handysync ?? null;
+  if (!hs) return "";
+  const snapshot = status?.snapshot ?? null;
+
+  if (hs.linked && !hs.lastError) {
+    return `
+      <div class="bar good">
+        <span>HandySync website${
+          hs.lastSyncAt ? ` · synced ${escapeHtml(relativeTime(hs.lastSyncAt))}` : " · linked"
+        }</span>
+        <button id="openHandysyncBtn" type="button" class="ghost">Open</button>
+      </div>`;
+  }
+
+  if (hs.linked && hs.lastError) {
+    return `
+      <div class="bar bad column">
+        <span><b>HandySync website:</b> ${escapeHtml(hs.lastError)}</span>
+        <div class="row">
+          <button id="openHandysyncBtn" type="button" class="ghost">Open HandySync</button>
+        </div>
+        ${handysyncForm(hs, snapshot)}
+        ${handysyncError ? `<span class="err" role="alert">${escapeHtml(handysyncError)}</span>` : ""}
+      </div>`;
+  }
+
+  return `
+    <div class="bar muted column">
+      <span><b>Sync to HandySync website</b> — enter the roll number and password of your handysync.vercel.app account.</span>
+      ${handysyncForm(hs, snapshot)}
+      ${handysyncError ? `<span class="err" role="alert">${escapeHtml(handysyncError)}</span>` : ""}
+    </div>`;
+}
+
+function handysyncForm(hs, snapshot) {
+  const roll = snapshot?.rollNumber ?? "";
+  return `
+    <div class="row">
+      <input id="hsRoll" type="text" placeholder="Roll number" value="${escapeHtml(roll)}"
+        autocomplete="username" ${roll ? "readonly" : ""} />
+      <input id="hsPassword" type="password" placeholder="HandySync password" autocomplete="current-password" />
+      <button id="hsLinkBtn" type="button" class="ghost" ${handysyncBusy ? "disabled" : ""}>${
+        handysyncBusy ? "Linking…" : "Link"
+      }</button>
+    </div>
+    <span class="hs-hint">New? Create the account on handysync.vercel.app first — this uses the same roll number and password.</span>`;
+}
+
+function wireHandysync() {
+  document
+    .getElementById("openHandysyncBtn")
+    ?.addEventListener("click", () =>
+      chrome.tabs.create({ url: status?.handysync?.siteUrl ?? "https://handysync.vercel.app" }),
+    );
+  document.getElementById("hsLinkBtn")?.addEventListener("click", linkHandysync);
+}
+
+async function linkHandysync() {
+  const roll = (document.getElementById("hsRoll")?.value ?? "").trim();
+  const password = document.getElementById("hsPassword")?.value ?? "";
+  if (!roll) {
+    handysyncError = "Enter your roll number.";
+    render();
+    return;
+  }
+  if (!password) {
+    handysyncError = "Enter your HandySync password.";
+    render();
+    return;
+  }
+  handysyncBusy = true;
+  handysyncError = "";
+  render();
+  status = await chrome.runtime.sendMessage({ type: "LINK_HANDYSYNC", rollNumber: roll, password });
+  handysyncBusy = false;
+  const result = status?.handysyncResult;
+  if (result && !result.ok) handysyncError = result.error || "Could not link the HandySync account.";
+  render();
 }
 
 /**
