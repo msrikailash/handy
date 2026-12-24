@@ -29,3 +29,6 @@ dist-extension/
 mobile/android/key.properties
 *.jks
 *.keystore
+
+# Browser test logs and page snapshots
+.playwright-mcp/
