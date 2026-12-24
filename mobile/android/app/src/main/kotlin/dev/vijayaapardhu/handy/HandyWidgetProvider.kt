@@ -270,8 +270,10 @@ class HandyWidgetProvider : HandyBaseWidget() {
         // faculty names are long enough to need the same.
         views.line(
             R.id.next_venue, next?.venue ?: "", size.height >= 100, look,
+            secondary = false,
             wrap = if (wide) 1 else 2,
         )
+        views.textSize(R.id.next_venue, if (size.height >= 140) 17f else 15f)
         // Faculty is opt-out and the first thing to go when space is short.
         val showFaculty = data.getString("widgetShowFaculty", "1") == "1"
         views.line(
