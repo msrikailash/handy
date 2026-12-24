@@ -185,6 +185,24 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// On reconnect, import any Android tasks or marks created while the link
+  /// was off. Records already in the shared workspace are skipped; records
+  /// deleted on the website are not resurrected because they are not in
+  /// Android's local database.
+  Future<void> _reconcilePersonalRecords(String uid) async {
+    if (!websiteLinked) return;
+    final s = _collegeStudent;
+    if (s == null) return;
+    final personal = await Future.wait([
+      repository.personalRows('tasks'),
+      repository.personalRows('attendanceMarks'),
+    ]);
+    final courses = {for (final c in subjects) c.id: c.code};
+    await handySync.change(s.id, (w) {
+      w.seedPersonal(personal.first, personal.last, courses);
+    });
+  }
+
   Future<void> disconnectWebsite() async {
     await _webSub?.cancel();
     await handySync.disconnect();
@@ -375,6 +393,7 @@ class AppState extends ChangeNotifier {
             )) {
               if (uid != repository.currentUid) return;
               _watchWeb(uid);
+              await _reconcilePersonalRecords(uid);
               loading = false;
               notifyListeners();
               try {

@@ -128,6 +128,7 @@ class SharedWorkspace {
         'type': e.type,
         'strength': e.strength,
         'opted': e.opted,
+        'originalPeriodNo': e.periodNo,
       });
     }
     if (slots.isEmpty) {
@@ -181,30 +182,45 @@ class SharedWorkspace {
         'block': slot?['block'],
       });
     }
-    rows.removeWhere(
-      (k, v) =>
-          k.startsWith('timetableEntries/') ||
-          k.startsWith('timetableVersions/'),
-    );
-    rows['timetableVersions/$version'] = {
-      'semesterId': semester,
-      'section': section,
-      'department': student.department,
-      'versionNumber': 1,
-      'status': 'published',
-      'effectiveFrom': start ?? monday.toIso8601String().substring(0, 10),
-      'effectiveUntil': null,
-      'createdAt': now,
-      'publishedAt': now,
-      'publishedBy': null,
-    };
-    for (final (i, e) in slots.indexed) {
-      rows['timetableEntries/$version-d${e['dayOfWeek']}-p${i + 1}'] = {
-        ...e,
-        'active': true,
-        'periodNo': i + 1,
-        'timetableVersionId': version,
+    final activeSubjectIds = ids.values.toSet();
+    final covered = slots.map((s) => s['subjectId'] as String).toSet();
+    final complete = slots.isEmpty || covered.containsAll(activeSubjectIds);
+    if (!complete) {
+      throw StateError('Incomplete timetable. Keep the website schedule and retry.');
+    }
+    if (slots.isNotEmpty) {
+      rows.removeWhere(
+        (k, v) =>
+            k.startsWith('timetableEntries/') ||
+            k.startsWith('timetableVersions/'),
+      );
+      rows['timetableVersions/$version'] = {
+        'semesterId': semester,
+        'section': section,
+        'department': student.department,
+        'versionNumber': 1,
+        'status': 'published',
+        'effectiveFrom': start ?? monday.toIso8601String().substring(0, 10),
+        'effectiveUntil': null,
+        'createdAt': now,
+        'publishedAt': now,
+        'publishedBy': null,
       };
+      for (final e in slots) {
+        final day = e['dayOfWeek'] as int? ?? 1;
+        final start = e['startTime'] as String? ?? '';
+        final original = e['periodNo'] as int? ?? e['originalPeriodNo'] as int?;
+        final finalDay = day < 1 || day > 7 ? 1 : day;
+        final no = original ?? slots.indexWhere((r) =>
+          r['dayOfWeek'] == finalDay && r['startTime'] == start) + 1;
+        rows['timetableEntries/$version-d$finalDay-p$no'] = {
+          ...e,
+          'active': true,
+          'periodNo': no,
+          'dayOfWeek': finalDay,
+          'timetableVersionId': version,
+        };
+      }
     }
     rows['workspace/$uid/plan'] = {
       'name': student.name,
@@ -244,35 +260,53 @@ class SharedWorkspace {
     };
   }
 
-  /// Import existing personal records only once. Reconnecting must never
-  /// resurrect a deadline or a mark the student deleted on the website.
+  /// Import personal records the website does not already have. On first
+  /// connect this seeds everything; on reconnect it only adds records created
+  /// while the link was off, and never resurrects records deleted on the
+  /// website (they are not in Android's local database).
   void seedPersonal(
     List<Row> tasks,
     List<Row> marks,
     Map<String, String> courses,
   ) {
-    if (rows['workspace/$uid/android'] != null) return;
+    final marker = rows['workspace/$uid/android'] as Row? ?? {};
+    final importedIds = <String>{};
+    if (marker['importedIds'] is List) {
+      importedIds.addAll((marker['importedIds'] as List).cast<String>());
+    }
+    final newlyImported = <String>{};
     for (final t in tasks) {
+      final id = t['id'] as String?;
+      if (id == null || importedIds.contains(id)) continue;
       final code = courses[t['subjectId']];
       rows.putIfAbsent(
-        'tasks/${t['id']}',
+        'tasks/$id',
         () => {
           ...t,
           'studentId': uid,
           'subjectId': code == null ? null : subjectId(code),
         },
       );
+      newlyImported.add(id);
     }
     for (final m in marks) {
       final code = courses[m['subjectId']];
       if (code == null) continue;
       final subject = subjectId(code);
       final id = AttendanceMark.idFor(uid, subject, m['date'], m['startTime']);
+      if (importedIds.contains(id)) continue;
       rows.putIfAbsent(
         'attendanceMarks/$id',
         () => {...m, 'id': id, 'studentId': uid, 'subjectId': subject},
       );
+      newlyImported.add(id);
     }
-    rows['workspace/$uid/android'] = {'imported': true};
+    if (newlyImported.isNotEmpty) {
+      rows['workspace/$uid/android'] = {
+        'imported': true,
+        'importedIds': [...importedIds, ...newlyImported],
+        'lastImportedAt': DateTime.now().toUtc().toIso8601String(),
+      };
+    }
   }
 }

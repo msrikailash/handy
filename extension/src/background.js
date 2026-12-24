@@ -604,6 +604,12 @@ async function handleExternalMessage(message) {
       return { ok: true, refreshed: Boolean(result), snapshot: await getStoredSnapshot() };
     }
 
+    /** HandySync website's "Sync campus" uses the same fresh-capture contract. */
+    case "SYNC_CAMPUS": {
+      const result = await requestFreshProfileCapture();
+      return { ok: true, refreshed: Boolean(result), snapshot: await getStoredSnapshot() };
+    }
+
     /**
      * Lets Handy offer "continue as <roll number>" instead of a login form.
      * Only the origins in manifest.json's externally_connectable can send

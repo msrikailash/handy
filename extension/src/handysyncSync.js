@@ -84,14 +84,19 @@ export function mergeSnapshotIntoWorkspace(state, uid, rollNumber, snapshot, now
 
   // Retire/remove the previous self-import rows so subjects dropped from the
   // portal (or a superseded timetable version) do not linger under new data.
+  // Timetable rows are only removed when a replacement timetable is being
+  // written — an attendance-only sync must not erase a saved schedule.
   const removedSubjectIds = new Set();
   const removedVersionIds = new Set();
+  const hasReplacementTimetable =
+    timetable && timetable.slots && timetable.slots.length > 0;
   for (const key of Object.keys(next)) {
     const row = next[key];
     if (key.startsWith("subjects/") && row?.semesterId === semesterId) {
       removedSubjectIds.add(key.slice("subjects/".length));
       delete next[key];
     } else if (
+      hasReplacementTimetable &&
       key.startsWith("timetableVersions/") &&
       row?.semesterId === semesterId
     ) {
@@ -105,10 +110,12 @@ export function mergeSnapshotIntoWorkspace(state, uid, rollNumber, snapshot, now
       delete next[key];
     }
   }
-  for (const key of Object.keys(next)) {
-    const row = next[key];
-    if (key.startsWith("timetableEntries/") && removedVersionIds.has(row?.timetableVersionId)) {
-      delete next[key];
+  if (hasReplacementTimetable) {
+    for (const key of Object.keys(next)) {
+      const row = next[key];
+      if (key.startsWith("timetableEntries/") && removedVersionIds.has(row?.timetableVersionId)) {
+        delete next[key];
+      }
     }
   }
 
@@ -146,6 +153,48 @@ export function mergeSnapshotIntoWorkspace(state, uid, rollNumber, snapshot, now
   for (const record of buildDailyAttendanceDocs(uid, snapshot, now)) {
     next[`attendance/${record.id}`] = { ...record };
   }
+
+  // Keep the website editor's plan in sync so opening it after an extension
+  // sync shows current attendance and timetable instead of stale data.
+  const summaryBySubject = {};
+  for (const summary of summaries) {
+    summaryBySubject[summary.doc.subjectId] = summary.doc;
+  }
+  const entryBySubject = {};
+  for (const entry of entries) {
+    entryBySubject[entry.doc.subjectId] = entry.doc;
+  }
+  const planSubjects = subjects.map((s) => {
+    const summary = summaryBySubject[s.id] ?? {};
+    const entry = entryBySubject[s.id] ?? {};
+    return {
+      name: s.doc.name,
+      code: s.doc.code,
+      attended: summary.attended ?? 0,
+      held: summary.held ?? 0,
+      room: entry.room ?? null,
+      block: entry.block ?? null,
+      shortName: s.doc.shortName ?? null,
+      facultyName: s.doc.facultyName ?? null,
+      facultyId: s.doc.facultyId ?? null,
+    };
+  });
+  const planSlots = (timetable?.slots ?? []).map((s) => ({
+    subjectCode: s.subjectCode ?? s.code ?? "",
+    dayOfWeek: s.dayOfWeek ?? 0,
+    startTime: s.startTime ?? "",
+    endTime: s.endTime ?? "",
+    type: s.type ?? "lecture",
+  }));
+  next[`workspace/${uid}/plan`] = {
+    name: snapshot.studentName ?? existingStudent?.name ?? "",
+    branch: snapshot.branch ?? "",
+    course: snapshot.course ?? "",
+    section: snapshot.timetable?.name ?? existingStudent?.section ?? "",
+    semesterLabel: snapshot.semesterLabel ?? "",
+    subjects: planSubjects,
+    slots: planSlots,
+  };
 
   return next;
 }
@@ -285,7 +334,7 @@ async function fetchWorkspace(uid, idToken) {
   const response = await fetch(workspaceEndpoint(uid), {
     headers: { Authorization: `Bearer ${idToken}` },
   });
-  if (response.status === 404) return null;
+  if (response.status === 404) return { json: null, updateTime: null };
   if (!response.ok) {
     throw new HandysyncError(
       "handysync/read-failed",
@@ -295,12 +344,15 @@ async function fetchWorkspace(uid, idToken) {
     );
   }
   const body = await response.json().catch(() => ({}));
-  return body?.fields?.data?.stringValue ?? null;
+  return {
+    json: body?.fields?.data?.stringValue ?? null,
+    updateTime: body?.updateTime ?? null,
+  };
 }
 
 const MAX_WORKSPACE_BYTES = 900_000;
 
-async function pushWorkspace(uid, idToken, json) {
+async function pushWorkspace(uid, idToken, json, expectedUpdateTime) {
   const bytes = new Blob([json]).size;
   if (bytes > MAX_WORKSPACE_BYTES) {
     throw new HandysyncError(
@@ -308,17 +360,34 @@ async function pushWorkspace(uid, idToken, json) {
       "Your HandySync workspace is too large to update from the extension.",
     );
   }
-  const response = await fetch(workspaceEndpoint(uid), {
-    method: "PATCH",
-    headers: { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ fields: { data: { stringValue: json } } }),
-  });
-  if (!response.ok) {
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const url =
+      workspaceEndpoint(uid) +
+      (expectedUpdateTime
+        ? `?currentDocument.updateTime=${encodeURIComponent(expectedUpdateTime)}`
+        : "");
+    const response = await fetch(url, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ fields: { data: { stringValue: json } } }),
+    });
+    if (response.ok) return response;
+    if (response.status === 409) {
+      // Conflict: the website wrote between our read and write. Re-read and
+      // let the caller re-merge before retrying.
+      lastError = new HandysyncError("handysync/conflict", "Workspace changed while saving.");
+      continue;
+    }
     throw new HandysyncError(
       "handysync/write-failed",
       `Could not save to HandySync (${response.status}).`,
     );
   }
+  throw lastError;
 }
 
 /**
@@ -334,18 +403,66 @@ export async function syncSnapshotToHandysync(snapshot) {
   try {
     const idToken = await idTokenFor(account);
     const now = new Date().toISOString();
-    const existingJson = await fetchWorkspace(account.uid, idToken);
+
+    // Never replay a capture older than what the website already has.
+    const prior = await getHandysyncLink(rollNumber);
+    const capturedAt =
+      snapshot?.attendance?.capturedAt ??
+      snapshot?.timetable?.capturedAt ??
+      now;
+    if (prior?.lastSyncAt && capturedAt <= prior.lastSyncAt) {
+      throw new HandysyncError(
+        "handysync/stale-capture",
+        "This capture is older than the last synced data and was not applied.",
+      );
+    }
+
+    let attempt = 0;
     let state = {};
-    if (existingJson) {
-      try {
-        state = JSON.parse(existingJson);
-      } catch {
+    let updateTime = null;
+    for (;;) {
+      attempt++;
+      const fetched = await fetchWorkspace(account.uid, idToken);
+      updateTime = fetched.updateTime;
+      if (fetched.json) {
+        try {
+          state = JSON.parse(fetched.json);
+        } catch {
+          // Do not overwrite a workspace the extension cannot parse.
+          throw new HandysyncError(
+            "handysync/unreadable-workspace",
+            "Your HandySync workspace could not be read and was not overwritten.",
+          );
+        }
+      } else {
         state = {};
       }
+      const next = mergeSnapshotIntoWorkspace(
+        state,
+        account.uid,
+        rollNumber,
+        snapshot,
+        now,
+      );
+      const json = JSON.stringify(next);
+      try {
+        await pushWorkspace(account.uid, idToken, json, updateTime);
+        break;
+      } catch (error) {
+        if (
+          error instanceof HandysyncError &&
+          error.code === "handysync/conflict" &&
+          attempt < 3
+        ) {
+          continue; // re-read and re-merge
+        }
+        throw error;
+      }
     }
-    const next = mergeSnapshotIntoWorkspace(state, account.uid, rollNumber, snapshot, now);
-    await pushWorkspace(account.uid, idToken, JSON.stringify(next));
-    await updateAccount(rollNumber, { lastSyncAt: now, lastError: null });
+    await updateAccount(rollNumber, {
+      lastSyncAt: capturedAt,
+      lastError: null,
+    });
     return {
       uid: account.uid,
       subjectCount: snapshot.attendance?.subjects?.length ?? 0,
