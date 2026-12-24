@@ -55,8 +55,8 @@ class DetailRow extends StatelessWidget {
               // look like two separate rows.
               style: Theme.of(context)
                   .textTheme
-                  .titleMedium
-                  ?.copyWith(height: 1.3, fontWeight: boldValue ? FontWeight.w800 : null),
+                  .titleLarge
+                  ?.copyWith(height: 1.2, fontSize: 22, fontWeight: boldValue ? FontWeight.w900 : null),
             ),
           ),
         ],

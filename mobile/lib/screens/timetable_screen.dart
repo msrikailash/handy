@@ -553,7 +553,7 @@ class _Fact extends StatelessWidget {
             text,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.w800 : null, color: muted),
+            style: TextStyle(fontSize: 16, fontWeight: bold ? FontWeight.w900 : null, color: muted),
           ),
         ),
       ],

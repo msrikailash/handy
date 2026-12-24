@@ -703,9 +703,9 @@ class _NextClassCard extends StatelessWidget {
                       child: Text(
                         place,
                         style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          height: 1.3,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          height: 1.2,
                           color: running
                               ? Colors.white70
                               : Theme.of(context).textTheme.bodySmall?.color,

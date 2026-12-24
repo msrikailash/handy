@@ -84,8 +84,8 @@ class ClassTile extends StatelessWidget {
                               place,
                               style: Theme.of(context)
                                   .textTheme
-                                  .bodySmall
-                                  ?.copyWith(fontWeight: FontWeight.w800),
+                                  .bodyMedium
+                                  ?.copyWith(fontSize: 16, fontWeight: FontWeight.w900),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
