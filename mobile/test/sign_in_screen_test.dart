@@ -74,6 +74,77 @@ void main() {
     expect(find.textContaining('password of its own'), findsOneWidget);
   });
 
+  testWidgets(
+    'opens in-app AUS verification when headless Turnstile needs help',
+    (tester) async {
+      var attempts = 0;
+      String? verifiedId;
+      String? verifiedPassword;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SignInScreen(
+            signIn: (_) async {
+              attempts++;
+              if (attempts == 1) {
+                throw const AusAuthException(
+                  'interaction_required',
+                  'Complete the college verification to finish signing in.',
+                );
+              }
+            },
+            verifyAus: (id, password) async {
+              verifiedId = id;
+              verifiedPassword = password;
+              return true;
+            },
+          ),
+        ),
+      );
+
+      // Any ID containing AUS routes to Aditya University's portal flow.
+      await tester.enterText(find.byType(TextFormField).at(0), 'AUS26-10819');
+      await tester.pump();
+      await tester.enterText(find.byType(TextFormField).at(1), 'portal-pass');
+      final button = find.text('Sign in and sync');
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+
+      expect(verifiedId, 'AUS26-10819');
+      expect(verifiedPassword, 'portal-pass');
+      expect(attempts, 2);
+      expect(find.textContaining('verification'), findsNothing);
+    },
+  );
+
+  testWidgets('stays on the form when in-app AUS verification is cancelled', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SignInScreen(
+          signIn: (_) async {
+            throw const AusAuthException(
+              'interaction_required',
+              'Complete the college verification to finish signing in.',
+            );
+          },
+          verifyAus: (_, _) async => false,
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byType(TextFormField).at(0), 'AUS26-10819');
+    await tester.pump();
+    await tester.enterText(find.byType(TextFormField).at(1), 'portal-pass');
+    final button = find.text('Sign in and sync');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Verification was cancelled'), findsOneWidget);
+  });
+
   testWidgets('lets a student with their own Handy password sign in', (
     tester,
   ) async {

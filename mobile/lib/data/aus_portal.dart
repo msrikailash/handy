@@ -4,8 +4,9 @@ import 'dart:io';
 import 'dart:ui' show Size;
 
 import 'package:encrypt/encrypt.dart' as encrypt;
-import 'package:html/parser.dart' as html_parser;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' hide Cookie;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:html/parser.dart' as html_parser;
 
 /// Signs a student in to the Aditya University (AUS) portal and reads their
 /// attendance — on the phone, with no Handy server in between.
@@ -41,6 +42,26 @@ class AusPortal {
   static const _aesSecret = '8701661282118308';
 
   static const _timeout = Duration(seconds: 20);
+  static const _uaStorage = FlutterSecureStorage();
+  static const _uaKey = 'handy.aus.userAgent';
+
+  /// Saves the exact WebView UA that passed Cloudflare. Cleared with sign-out.
+  /// Cloudflare binds its clearance cookie to the UA, so HTTP requests after a
+  /// WebView login must keep sending the same string.
+  static Future<void> rememberUserAgent(String ua) async {
+    if (ua.trim().isEmpty) return;
+    try {
+      await _uaStorage.write(key: _uaKey, value: ua);
+    } catch (_) {
+      // Secure storage is best-effort; the in-memory UA still works this run.
+    }
+  }
+
+  static Future<void> forgetUserAgent() async {
+    try {
+      await _uaStorage.delete(key: _uaKey);
+    } catch (_) {}
+  }
 
   /// Starts as a plausible Android UA and is replaced by whatever the WebView
   /// itself reports after login, because Cloudflare scores consistency: the
@@ -52,19 +73,65 @@ class AusPortal {
 
   final Map<String, String> _cookies = {};
 
-  /// Only for an already signed-in Handy account. Reuse the portal session,
-  /// never the old attendance response. Sign-in still proves the password.
-  Future<AusSnapshot> refresh({required String rollNumber, String? password}) async {
-    final roll = rollNumber.trim().toUpperCase();
-    if (_cookies.isEmpty) {
+  /// `true` once the headless form was submitted in this login attempt, so a
+  /// reload back to default.aspx is treated as a failed login instead of being
+  /// auto-submitted in a loop until the timeout.
+  bool _submittedHeadless = false;
+
+  Future<void> _loadUserAgent() async {
+    try {
+      final saved = await _uaStorage.read(key: _uaKey);
+      if (saved != null && saved.isNotEmpty) {
+        _userAgent = saved;
+        return;
+      }
+      final ua = await InAppWebViewController.getDefaultUserAgent();
+      if (ua.isNotEmpty) _userAgent = ua;
+    } catch (_) {}
+  }
+
+  /// Loads the WebView cookie jar into [_cookies] and reports whether it holds
+  /// an authenticated portal session.
+  Future<bool> _loadSavedCookies() async {
+    if (_cookies.containsKey('frmAuth') &&
+        _cookies.containsKey('ASP.NET_SessionId')) {
+      return _cookies['frmAuth']!.isNotEmpty &&
+          _cookies['ASP.NET_SessionId']!.isNotEmpty;
+    }
+    try {
       final saved = await CookieManager.instance().getCookies(
         url: WebUri('https://$_host$_studentMasterPath'),
       );
       for (final cookie in saved) {
         _cookies[cookie.name] = cookie.value.toString();
       }
+    } catch (_) {
+      return false;
     }
-    if (_cookies.containsKey('frmAuth') && _cookies.containsKey('ASP.NET_SessionId')) {
+    return (_cookies['frmAuth']?.isNotEmpty ?? false) &&
+        (_cookies['ASP.NET_SessionId']?.isNotEmpty ?? false);
+  }
+
+  /// Clears portal cookies after sign-out or a rejected password so the next
+  /// student never inherits a session.
+  Future<void> clearSession() async {
+    _cookies.clear();
+    _submittedHeadless = false;
+    try {
+      await CookieManager.instance().deleteAllCookies();
+    } catch (_) {}
+    await forgetUserAgent();
+  }
+
+  /// Only for an already signed-in Handy account. Reuse the portal session,
+  /// never the old attendance response. Sign-in still proves the password.
+  Future<AusSnapshot> refresh({
+    required String rollNumber,
+    String? password,
+  }) async {
+    final roll = rollNumber.trim().toUpperCase();
+    await _loadUserAgent();
+    if (await _loadSavedCookies()) {
       try {
         return await _fetchSnapshot(roll);
       } on AusAuthException catch (e) {
@@ -73,7 +140,10 @@ class AusPortal {
       }
     }
     if (password == null || password.isEmpty) {
-      throw const AusAuthException('session', 'Sign in with your college account to reconnect.');
+      throw const AusAuthException(
+        'session',
+        'Sign in with your college account to reconnect.',
+      );
     }
     return signInAndFetch(rollNumber: roll, password: password);
   }
@@ -83,17 +153,43 @@ class AusPortal {
     required String rollNumber,
     required String password,
   }) async {
+    final roll = rollNumber.trim().toUpperCase();
+    await _loadUserAgent();
+
+    // A fresh WebView login just established the session. Its cookies live in
+    // the shared CookieManager, so go straight to the portals AJAX endpoints
+    // instead of signing in again (and hitting Cloudflare a second time).
+    if (await _loadSavedCookies()) {
+      try {
+        return await _fetchSnapshot(roll);
+      } on AusAuthException catch (e) {
+        if (e.code != 'session' && e.code != 'identity') rethrow;
+        _cookies.clear();
+      } catch (_) {
+        _cookies.clear();
+      }
+    }
+
+    _submittedHeadless = false;
     try {
       final cookies = await _loginViaWebView(
-        rollNumber.trim().toUpperCase(),
+        roll,
         await _encryptPassword(password),
       );
-      _cookies..clear()..addAll(cookies);
+      _cookies
+        ..clear()
+        ..addAll(cookies);
 
       final sessionId = _cookies['ASP.NET_SessionId'];
       final frmAuth = _cookies['frmAuth'];
-      if (sessionId == null || sessionId.isEmpty || frmAuth == null || frmAuth.isEmpty) {
-        throw const AusAuthException('invalid_credentials', _invalidCredentialsMessage);
+      if (sessionId == null ||
+          sessionId.isEmpty ||
+          frmAuth == null ||
+          frmAuth.isEmpty) {
+        throw const AusAuthException(
+          'invalid_credentials',
+          _invalidCredentialsMessage,
+        );
       }
     } on AusAuthException {
       rethrow;
@@ -107,13 +203,14 @@ class AusPortal {
     // extension walks the same page before asking for the profile.
     await _sendRequest('GET', _studentMasterPath, followRedirects: true);
 
-    return _fetchSnapshot(rollNumber.trim().toUpperCase());
+    return _fetchSnapshot(roll);
   }
 
   Future<AusSnapshot> _fetchSnapshot(String rollNumber) async {
     final attendance = await _fetchAttendance(rollNumber);
-    final timetable = await fetchTimetable(rollNumber.trim().toUpperCase())
-        .catchError((_) => null);
+    final timetable = await fetchTimetable(
+      rollNumber.trim().toUpperCase(),
+    ).catchError((_) => null);
 
     return AusSnapshot(
       studentName: attendance.studentName,
@@ -168,7 +265,9 @@ class AusPortal {
     timeoutTimer = Timer(const Duration(seconds: 45), () {
       cleanup();
       if (!completer.isCompleted) {
-        completer.completeError(const AusAuthException('portal_failed', _portalFailedMessage));
+        completer.completeError(
+          const AusAuthException('portal_failed', _portalFailedMessage),
+        );
       }
     });
 
@@ -184,11 +283,21 @@ class AusPortal {
       ),
       onLoadStop: (controller, url) async {
         if (completer.isCompleted) return;
-        if (url == null || url.scheme != 'https' || url.host != _host || url.port != 443) return;
+        if (url == null ||
+            url.scheme != 'https' ||
+            url.host != _host ||
+            url.port != 443) {
+          return;
+        }
         final currentUrl = url.path.toLowerCase();
 
         if (currentUrl == _loginPath) {
-          await _attemptLogin(controller, completer, rollNumber, encryptedPassword);
+          await _attemptLogin(
+            controller,
+            completer,
+            rollNumber,
+            encryptedPassword,
+          );
         } else if (currentUrl == _studentMasterPath.toLowerCase()) {
           await _extractSession(controller, url.toString(), completer, cleanup);
         }
@@ -201,7 +310,11 @@ class AusPortal {
       cleanup();
       if (!completer.isCompleted) completer.completeError(e);
     }
-    return completer.future;
+    try {
+      return await completer.future;
+    } finally {
+      cleanup();
+    }
   }
 
   /// Waits for the form, waits out Turnstile, fills the fields and clicks.
@@ -229,17 +342,57 @@ class AusPortal {
     }
     if (!formReady || completer.isCompleted) return;
 
+    // A reload back to the login page after we already pressed LOGIN means the
+    // credentials were refused (the portal writes the reason into lblResult or
+    // lblError). Reporting it here turns a 45-second timeout into a clear
+    // "check your password" answer, and stops us resubmitting in a loop.
+    if (_submittedHeadless) {
+      String portalError = '';
+      try {
+        final raw = await controller.evaluateJavascript(
+          source: '''
+          (function() {
+            var a = document.querySelector('#lblResult');
+            var b = document.querySelector('#lblError');
+            return ((a && a.textContent) || '') + ' ' + ((b && b.textContent) || '');
+          })();
+        ''',
+        );
+        portalError = raw?.toString().trim() ?? '';
+      } catch (_) {}
+      if (!completer.isCompleted) {
+        if (portalError.isNotEmpty) {
+          completer.completeError(
+            const AusAuthException(
+              'invalid_credentials',
+              _invalidCredentialsMessage,
+            ),
+          );
+        } else {
+          completer.completeError(
+            const AusAuthException('interaction_required', _interactionMessage),
+          );
+        }
+      }
+      return;
+    }
+
     // Turnstile solves itself inside a real engine; all we do is give it time
     // and refuse to submit without a token when the widget is present — a
-    // token-less submit fails at the server anyway.
-    final hasTurnstile = await controller.evaluateJavascript(source: '''
+    // token-less submit fails at the server anyway. A fresh WebView with no
+    // clearance cookie usually shows the interactive "always" widget, which
+    // cannot click itself in a headless WebView: stop early and let the sign-in
+    // screen show the real in-app verification page instead of waiting 45s.
+    final hasTurnstile = await controller.evaluateJavascript(
+      source: '''
       document.querySelector('.cf-turnstile') !== null ||
       document.querySelector('[name="cf-turnstile-response"]') !== null ||
       document.querySelector('iframe[src*="cloudflare"]') !== null
-    ''');
+    ''',
+    );
     if (hasTurnstile == true) {
       var verified = false;
-      for (var i = 0; i < 30; i++) {
+      for (var i = 0; i < 16; i++) {
         if (completer.isCompleted) return;
         final token = await controller.evaluateJavascript(
           source:
@@ -251,11 +404,19 @@ class AusPortal {
         }
         await Future.delayed(const Duration(milliseconds: 500));
       }
-      if (!verified || completer.isCompleted) return;
+      if (!verified) {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            const AusAuthException('interaction_required', _interactionMessage),
+          );
+        }
+        return;
+      }
     }
     if (completer.isCompleted) return;
 
-    final jsCode = """
+    final jsCode =
+        """
       (function() {
         var user = document.querySelector('#txtUserId') ||
                    document.querySelector('[id*="txtUserId"]');
@@ -282,6 +443,7 @@ class AusPortal {
 
     try {
       await controller.evaluateJavascript(source: jsCode);
+      _submittedHeadless = true;
     } catch (_) {
       // A failed injection leaves us to the 45s backstop, which reports the
       // failure once instead of racing it here.
@@ -295,19 +457,32 @@ class AusPortal {
     void Function() cleanup,
   ) async {
     try {
-      final ua = await controller.evaluateJavascript(source: 'navigator.userAgent');
-      if (ua != null && ua.toString().isNotEmpty) _userAgent = ua.toString();
+      final ua = await controller.evaluateJavascript(
+        source: 'navigator.userAgent',
+      );
+      if (ua != null && ua.toString().isNotEmpty) {
+        _userAgent = ua.toString();
+        await AusPortal.rememberUserAgent(_userAgent);
+      }
 
-      final cookiesList = await CookieManager.instance().getCookies(url: WebUri(currentUrl));
+      final cookiesList = await CookieManager.instance().getCookies(
+        url: WebUri(currentUrl),
+      );
       final extracted = <String, String>{
         for (final c in cookiesList) c.name: c.value.toString(),
       };
 
       final sessionId = extracted['ASP.NET_SessionId'];
       final frmAuth = extracted['frmAuth'];
-      if (sessionId == null || sessionId.isEmpty || frmAuth == null || frmAuth.isEmpty) {
+      if (sessionId == null ||
+          sessionId.isEmpty ||
+          frmAuth == null ||
+          frmAuth.isEmpty) {
         completer.completeError(
-          const AusAuthException('invalid_credentials', _invalidCredentialsMessage),
+          const AusAuthException(
+            'invalid_credentials',
+            _invalidCredentialsMessage,
+          ),
         );
       } else {
         completer.complete(extracted);
@@ -324,20 +499,37 @@ class AusPortal {
   /// cookies the WebView just earned.
   Future<AusSnapshot> _fetchAttendance(String expectedRoll) async {
     final profilePath = '$_prefix/Academics/StudentProfile.aspx?scrid=17';
-    final profilePage = await _sendRequest('GET', profilePath, followRedirects: true);
+    final profilePage = await _sendRequest(
+      'GET',
+      profilePath,
+      followRedirects: true,
+    );
 
     final page = html_parser.parse(profilePage.body);
-    final rollNo = page.querySelector(r'input[id$="txtRollNo"]')
-        ?.attributes['value']?.trim().toUpperCase();
+    final rollNo = page
+        .querySelector(r'input[id$="txtRollNo"]')
+        ?.attributes['value']
+        ?.trim()
+        .toUpperCase();
     if (profilePage.statusCode != 200 || rollNo == null || rollNo.isEmpty) {
-      throw const AusAuthException('session', 'Could not open the student profile.');
+      throw const AusAuthException(
+        'session',
+        'Could not open the student profile.',
+      );
     }
     if (rollNo != expectedRoll && !expectedRoll.startsWith('AUS')) {
-      throw const AusAuthException('identity', 'The portal opened a different profile.');
+      throw const AusAuthException(
+        'identity',
+        'The portal opened a different profile.',
+      );
     }
-    final authToken = RegExp(r'''var\s+_tkn\s*=\s*['"]([^'"]+)['"]''')
-        .firstMatch(profilePage.body)?.group(1) ??
-        _cookies['AuthToken'] ?? _cookies['authtoken'] ?? '';
+    final authToken =
+        RegExp(
+          r'''var\s+_tkn\s*=\s*['"]([^'"]+)['"]''',
+        ).firstMatch(profilePage.body)?.group(1) ??
+        _cookies['AuthToken'] ??
+        _cookies['authtoken'] ??
+        '';
     final showResp = await _sendRequest(
       'POST',
       '$_prefix/Academics/studentprofile.aspx/ShowStudentProfileNew',
@@ -354,7 +546,10 @@ class AusPortal {
     );
 
     if (showResp.statusCode == HttpStatus.unauthorized) {
-      throw const AusAuthException('session', 'The student profile session expired.');
+      throw const AusAuthException(
+        'session',
+        'The student profile session expired.',
+      );
     }
     if (showResp.statusCode != HttpStatus.ok) {
       throw const AusAuthException('portal_failed', _portalFailedMessage);
@@ -372,11 +567,18 @@ class AusPortal {
     }
     final snapshot = AusSnapshot.fromHtml(html);
     if (snapshot.rollNumber.toUpperCase() != rollNo ||
-        (expectedRoll != rollNo && snapshot.admissionNo.toUpperCase() != expectedRoll)) {
-      throw const AusAuthException('identity', 'Could not verify the student profile.');
+        (expectedRoll != rollNo &&
+            snapshot.admissionNo.toUpperCase() != expectedRoll)) {
+      throw const AusAuthException(
+        'identity',
+        'Could not verify the student profile.',
+      );
     }
     if (snapshot.subjects.isEmpty) {
-      throw const AusAuthException('empty_attendance', 'No current attendance found.');
+      throw const AusAuthException(
+        'empty_attendance',
+        'No current attendance found.',
+      );
     }
     return snapshot;
   }
@@ -385,8 +587,7 @@ class AusPortal {
   /// extension's autoTimetable.js triggers.  Returns null when the portal has
   /// no timetable published yet for this session.
   Future<AusTimetable?> fetchTimetable(String rollNo) async {
-    final timetablePagePath =
-        '$_prefix/Academics/studenttimetableoption.aspx';
+    final timetablePagePath = '$_prefix/Academics/studenttimetableoption.aspx';
     // Walk the page so ASP.NET viewstate/validation tokens are populated.
     await _sendRequest('GET', timetablePagePath, followRedirects: true);
 
@@ -431,7 +632,9 @@ class AusPortal {
         request.followRedirects = false;
         request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
         request.headers.set(HttpHeaders.cookieHeader, _cookieHeader);
-        if (contentType != null) request.headers.set(HttpHeaders.contentTypeHeader, contentType);
+        if (contentType != null) {
+          request.headers.set(HttpHeaders.contentTypeHeader, contentType);
+        }
         extraHeaders?.forEach(request.headers.set);
         if (body != null) {
           final bytes = utf8.encode(body);
@@ -440,21 +643,24 @@ class AusPortal {
         }
 
         final response = await request.close().timeout(_timeout);
-        final responseBody = await response.fold<List<int>>(
-          <int>[],
-          (buffer, data) => buffer..addAll(data),
-        ).then((bytes) => utf8.decode(bytes, allowMalformed: true));
+        final responseBody = await response
+            .fold<List<int>>(<int>[], (buffer, data) => buffer..addAll(data))
+            .then((bytes) => utf8.decode(bytes, allowMalformed: true));
 
         for (final cookie in response.cookies) {
           _cookies[cookie.name] = cookie.value;
         }
 
         final location = response.headers.value(HttpHeaders.locationHeader);
-        final isRedirect = response.statusCode == HttpStatus.movedPermanently ||
+        final isRedirect =
+            response.statusCode == HttpStatus.movedPermanently ||
             response.statusCode == HttpStatus.found ||
             response.statusCode == HttpStatus.seeOther ||
             response.statusCode == HttpStatus.temporaryRedirect;
-        if (!followRedirects || !isRedirect || location == null || location.isEmpty) {
+        if (!followRedirects ||
+            !isRedirect ||
+            location == null ||
+            location.isEmpty) {
           return _PortalResponse(response.statusCode, responseBody);
         }
         if (++redirects > 8) {
@@ -476,9 +682,12 @@ class AusPortal {
 
   static const _invalidCredentialsMessage =
       'That roll number and portal password did not work. This is your college portal password.';
-  static const _networkMessage = 'Could not reach the college portal. Check your connection.';
+  static const _networkMessage =
+      'Could not reach the college portal. Check your connection.';
   static const _portalFailedMessage =
       'The college portal did not finish signing you in. Try again in a minute.';
+  static const _interactionMessage =
+      'Complete the college verification to finish signing in.';
   static const _emptyResponseMessage =
       'Signed in, but the college portal sent nothing back. Try again in a minute.';
 }
@@ -532,6 +741,7 @@ class AusTimetableSlot {
   final String startTime; // "HH:mm"
   final String endTime;
   final String subjectCode;
+
   /// "lecture" | "lab" | "technical" | "activity"
   final String type;
 }
@@ -648,18 +858,25 @@ class AusTimetable {
         final end = _toHm(row['totime']);
         if (subject == null || start.isEmpty || end.isEmpty) continue;
         final rawType = (row['subject_type'] ?? '').toString().toUpperCase();
-        slots.add(AusTimetableSlot(
-          dayOfWeek: ((row['dayid'] as num?)?.toInt() ?? 1) % 7,
-          periodNo: (row['periodno'] as num?)?.toInt() ?? 0,
-          startTime: start,
-          endTime: end,
-          subjectCode: subject.code,
-          type: _subjectType[rawType] ?? 'activity',
-        ));
+        slots.add(
+          AusTimetableSlot(
+            dayOfWeek: ((row['dayid'] as num?)?.toInt() ?? 1) % 7,
+            periodNo: (row['periodno'] as num?)?.toInt() ?? 0,
+            startTime: start,
+            endTime: end,
+            subjectCode: subject.code,
+            type: _subjectType[rawType] ?? 'activity',
+          ),
+        );
       }
     }
 
-    return AusTimetable(ttNo: ttNo, ttName: ttName, subjects: subjects, slots: slots);
+    return AusTimetable(
+      ttNo: ttNo,
+      ttName: ttName,
+      subjects: subjects,
+      slots: slots,
+    );
   }
 }
 
@@ -751,14 +968,30 @@ class AusSnapshot {
     // tblReport can wrap the entire profile. Select the innermost table
     // containing the actual attendance header, excluding fees and past terms.
     final tables = scope.querySelectorAll('table');
-    final table = tables.where((t) => t.querySelector('table') == null &&
-        t.querySelectorAll('tr').any((row) {
-          final labels = row.children.map((c) => c.text.trim().toLowerCase());
-          return labels.any((s) => s.contains('held')) &&
-              labels.any((s) => s.contains('attend') || s == 'present');
-        })).firstOrNull ?? scope.querySelector('table#tblReport') ??
-        (tables.length == 1 && doc.querySelector('#divProfile_BioData, #divProfile_Fees, #divProfile_Past') == null
-            ? tables.single : null);
+    final table =
+        tables
+            .where(
+              (t) =>
+                  t.querySelector('table') == null &&
+                  t.querySelectorAll('tr').any((row) {
+                    final labels = row.children.map(
+                      (c) => c.text.trim().toLowerCase(),
+                    );
+                    return labels.any((s) => s.contains('held')) &&
+                        labels.any(
+                          (s) => s.contains('attend') || s == 'present',
+                        );
+                  }),
+            )
+            .firstOrNull ??
+        scope.querySelector('table#tblReport') ??
+        (tables.length == 1 &&
+                doc.querySelector(
+                      '#divProfile_BioData, #divProfile_Fees, #divProfile_Past',
+                    ) ==
+                    null
+            ? tables.single
+            : null);
 
     int? nameIdx;
     int? heldIdx;
@@ -772,20 +1005,28 @@ class AusSnapshot {
       if (cells.isEmpty) continue;
       if (cells.first.toLowerCase() == 'total') {
         if (cells.length >= 4 &&
-            (int.tryParse(cells[cells.length - 3]) != subjects.fold<int>(0, (n, s) => n + s.held) ||
-             int.tryParse(cells[cells.length - 2]) != subjects.fold<int>(0, (n, s) => n + s.attended))) {
-          throw const AusAuthException('totals', 'Attendance rows do not match the portal total.');
+            (int.tryParse(cells[cells.length - 3]) !=
+                    subjects.fold<int>(0, (n, s) => n + s.held) ||
+                int.tryParse(cells[cells.length - 2]) !=
+                    subjects.fold<int>(0, (n, s) => n + s.attended))) {
+          throw const AusAuthException(
+            'totals',
+            'Attendance rows do not match the portal total.',
+          );
         }
         break;
       }
       if (cells.any((c) => c.toLowerCase().contains('held'))) {
         for (var i = 0; i < cells.length; i++) {
           final lower = cells[i].toLowerCase().trim();
-          if (lower.contains('subject') || lower.contains('course') || lower.contains('paper')) {
+          if (lower.contains('subject') ||
+              lower.contains('course') ||
+              lower.contains('paper')) {
             nameIdx = i;
           } else if (lower.contains('held')) {
             heldIdx = i;
-          } else if (lower == 'present' || (lower.contains('attend') && !lower.contains('attendance'))) {
+          } else if (lower == 'present' ||
+              (lower.contains('attend') && !lower.contains('attendance'))) {
             attendedIdx = i;
           } else if (lower == '%' || lower.contains('percent')) {
             percentIdx = i;
@@ -802,9 +1043,13 @@ class AusSnapshot {
       double? percentage;
 
       if (nameIdx != null && heldIdx != null && attendedIdx != null) {
-        if (nameIdx < cells.length && cells[nameIdx].isNotEmpty) name = cells[nameIdx];
+        if (nameIdx < cells.length && cells[nameIdx].isNotEmpty) {
+          name = cells[nameIdx];
+        }
         if (heldIdx < cells.length) held = int.tryParse(cells[heldIdx]);
-        if (attendedIdx < cells.length) attended = int.tryParse(cells[attendedIdx]);
+        if (attendedIdx < cells.length) {
+          attended = int.tryParse(cells[attendedIdx]);
+        }
         if (percentIdx != null && percentIdx < cells.length) {
           percentage = _parsePercent(cells[percentIdx]);
         }
@@ -814,7 +1059,8 @@ class AusSnapshot {
           if (cell.isEmpty) continue;
           final lower = cell.toLowerCase();
           if (lower == 'total') break;
-          final looksLikeSubject = RegExp(r'[a-z]').hasMatch(lower) &&
+          final looksLikeSubject =
+              RegExp(r'[a-z]').hasMatch(lower) &&
               !lower.contains('percentage') &&
               !lower.contains('attended') &&
               !lower.contains('held');
@@ -847,16 +1093,23 @@ class AusSnapshot {
       }
 
       if (held < 0 || attended < 0 || attended > held) {
-        throw const AusAuthException('counts', 'Invalid class counts from the portal.');
+        throw const AusAuthException(
+          'counts',
+          'Invalid class counts from the portal.',
+        );
       }
-      final course = RegExp(r'^([A-Za-z0-9]*\d[A-Za-z0-9]*)\s*-\s*(.+)$').firstMatch(name);
-      subjects.add(AusSubjectAttendance(
-        code: course?.group(1) ?? '',
-        name: course?.group(2) ?? name,
-        held: held,
-        attended: attended,
-        percentage: percentage ?? 0.0,
-      ));
+      final course = RegExp(
+        r'^([A-Za-z0-9]*\d[A-Za-z0-9]*)\s*-\s*(.+)$',
+      ).firstMatch(name);
+      subjects.add(
+        AusSubjectAttendance(
+          code: course?.group(1) ?? '',
+          name: course?.group(2) ?? name,
+          held: held,
+          attended: attended,
+          percentage: percentage ?? 0.0,
+        ),
+      );
     }
 
     return AusSnapshot(
@@ -921,14 +1174,11 @@ class AusSnapshot {
 
         for (final row in rows) {
           final rowHtml = row.group(1) ?? '';
-          final cells = RegExp(
-            r'<td[^>]*>(.*?)</td>',
-            caseSensitive: false,
-            dotAll: true,
-          )
-              .allMatches(rowHtml)
-              .map((c) => _cleanText(c.group(1) ?? ''))
-              .toList();
+          final cells =
+              RegExp(r'<td[^>]*>(.*?)</td>', caseSensitive: false, dotAll: true)
+                  .allMatches(rowHtml)
+                  .map((c) => _cleanText(c.group(1) ?? ''))
+                  .toList();
 
           // Walk in triples: label, ":", value [, label, ":", value]
           for (var i = 0; i + 2 < cells.length; i++) {
@@ -954,7 +1204,9 @@ class AusSnapshot {
   }
 
   static double? _parsePercent(String raw) {
-    final normalized = raw.trim().startsWith('.') ? '0${raw.trim()}' : raw.trim();
+    final normalized = raw.trim().startsWith('.')
+        ? '0${raw.trim()}'
+        : raw.trim();
     final value = double.tryParse(normalized);
     return (value != null && value >= 0 && value <= 100) ? value : null;
   }
@@ -974,5 +1226,4 @@ class AusSnapshot {
     }
     return null;
   }
-
 }

@@ -192,6 +192,7 @@ class AusSync {
 
   /// Drops the saved credential. Called on sign-out and on rejection.
   Future<void> forget() async {
+    await _portal.clearSession();
     await _storage.delete(key: _rollKey);
     await _storage.delete(key: _passwordKey);
     await _storage.delete(key: _lastSyncKey);
