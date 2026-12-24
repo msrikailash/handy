@@ -695,7 +695,7 @@ class _NextClassCard extends StatelessWidget {
                       HugeIcons.strokeRoundedLocation01,
                       size: 13,
                       color: running
-                          ? Colors.white70
+                          ? Colors.white
                           : Theme.of(context).textTheme.bodySmall?.color,
                     ),
                     const SizedBox(width: 3),
@@ -707,7 +707,7 @@ class _NextClassCard extends StatelessWidget {
                           fontWeight: FontWeight.w900,
                           height: 1.2,
                           color: running
-                              ? Colors.white70
+                              ? Colors.white
                               : Theme.of(context).textTheme.bodySmall?.color,
                         ),
                       ),
