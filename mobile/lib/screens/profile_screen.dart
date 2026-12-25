@@ -194,14 +194,6 @@ class ProfileScreen extends StatelessWidget {
                           onTap: () =>
                               _push(context, const NotificationsInboxScreen()),
                         ),
-                        const _Rule(),
-                        _ActionRow(
-                          icon: HugeIcons.strokeRoundedSquareLock01,
-                          label: 'Change Password',
-                          detail: 'Handy has no reset email — change it here',
-                          onTap: () =>
-                              _push(context, const ChangePasswordScreen()),
-                        ),
                       ],
                     ),
                   ),
