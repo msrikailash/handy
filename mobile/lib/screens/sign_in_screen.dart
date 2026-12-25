@@ -7,10 +7,8 @@ import '../logic/campus.dart';
 import '../theme.dart';
 import '../widgets/app_icon.dart';
 import 'aus_login_screen.dart';
-import 'onboarding_screen.dart';
 
 /// Pops true when the student proved the AUS portal in the in-app WebView.
-/// Injectable so widget tests do not need the native WebView plugin.
 typedef AusVerification =
     Future<bool?> Function(String rollNumber, String password);
 
@@ -75,30 +73,22 @@ class SignInScreen extends StatefulWidget {
 class _SignInScreenState extends State<SignInScreen> {
   final _id = TextEditingController();
   final _password = TextEditingController();
-  final _handyPassword = TextEditingController();
   final _form = GlobalKey<FormState>();
-  bool _existing = false;
-  bool _needsHandyPassword = false;
   bool _obscure = true;
   bool _busy = false;
   String? _error;
-  Campus? _chosen;
 
-  Campus? get _campus =>
-      _chosen ?? detectCampus(_id.text) ?? fallbackCampus(_id.text);
+  Campus? get _campus => detectCampus(_id.text) ?? fallbackCampus(_id.text);
 
   @override
   void dispose() {
     _id.dispose();
     _password.dispose();
-    _handyPassword.dispose();
     super.dispose();
   }
 
   void _clearPassword() {
     _password.clear();
-    _handyPassword.clear();
-    _needsHandyPassword = false;
     _obscure = true;
     _error = null;
   }
@@ -107,20 +97,15 @@ class _SignInScreenState extends State<SignInScreen> {
     if (_busy || !_form.currentState!.validate()) return;
     final id = _id.text.trim().toUpperCase();
     final campus = _campus;
-    if (!_existing && campus == null) {
-      setState(
-        () => _error = 'Choose your college so Handy can use the right portal.',
-      );
+    if (campus == null) {
+      setState(() => _error = 'Handy does not recognise this college from your student ID.');
       return;
     }
-    final request = _existing
-        ? LoginRequest.existing(id: id, password: _password.text)
-        : LoginRequest.college(
-            id: id,
-            college: campus!,
-            password: _password.text,
-            handyPassword: _needsHandyPassword ? _handyPassword.text : null,
-          );
+    final request = LoginRequest.college(
+      id: id,
+      college: campus,
+      password: _password.text,
+    );
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
@@ -136,8 +121,6 @@ class _SignInScreenState extends State<SignInScreen> {
         // the WebView session lets the second call import without logging in
         // again.
         if (e.code == 'interaction_required' &&
-            !_existing &&
-            campus != null &&
             campus.usesWebViewLogin) {
           if (!mounted) return;
           final verifyAus = widget.verifyAus;
@@ -167,9 +150,6 @@ class _SignInScreenState extends State<SignInScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        if (e is AusAuthException && e.code == 'handy_password') {
-          _needsHandyPassword = true;
-        }
         _error = loginError(e);
       });
     } finally {
@@ -226,9 +206,7 @@ class _SignInScreenState extends State<SignInScreen> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      _existing
-                          ? 'Use your existing Handy account to view saved data.'
-                          : 'Sign in with Campus Connect. Handy will set up your profile and sync your attendance here.',
+                      'Sign in with Campus Connect. Handy will set up your profile and sync your attendance here.',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodyMedium,
                     ),
@@ -249,35 +227,21 @@ class _SignInScreenState extends State<SignInScreen> {
                         ),
                       ],
                       decoration: InputDecoration(
-                        labelText: _existing
-                            ? 'Roll number'
-                            : 'Roll number or admission ID',
+                        labelText: 'Roll number or admission ID',
                       ),
                       validator: (text) => (text?.trim().length ?? 0) < 5
                           ? 'Enter your full student ID.'
                           : null,
-                      onChanged: (_) => setState(() {
-                        _chosen = null;
-                        _clearPassword();
-                      }),
+                      onChanged: (_) => _clearPassword(),
                     ),
-                    if (!_existing && _id.text.length >= 5) ...[
+                    if (campus != null) ...[
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<Campus>(
-                        key: ValueKey(campus),
-                        value: campus,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'College'),
-                        items: [
-                          for (final c in Campus.values)
-                            DropdownMenuItem(value: c, child: Text(c.label)),
-                        ],
-                        onChanged: _busy
-                            ? null
-                            : (value) => setState(() {
-                                if (value != campus) _clearPassword();
-                                _chosen = value;
-                              }),
+                      Text(
+                        'College: ${campus.label}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ],
                     const SizedBox(height: 12),
@@ -287,18 +251,12 @@ class _SignInScreenState extends State<SignInScreen> {
                       autocorrect: false,
                       enableSuggestions: false,
                       obscureText: _obscure,
-                      textInputAction: _needsHandyPassword
-                          ? TextInputAction.next
-                          : TextInputAction.done,
-                      onFieldSubmitted: (_) {
-                        if (!_needsHandyPassword) _submit();
-                      },
+                      textInputAction: TextInputAction.done,
+                      onFieldSubmitted: (_) => _submit(),
                       validator: (text) =>
                           (text ?? '').isEmpty ? 'Enter your password.' : null,
                       decoration: InputDecoration(
-                        labelText: _existing
-                            ? 'Handy password'
-                            : 'College portal password',
+                        labelText: 'College portal password',
                         suffixIcon: IconButton(
                           onPressed: _busy
                               ? null
@@ -313,30 +271,6 @@ class _SignInScreenState extends State<SignInScreen> {
                         ),
                       ),
                     ),
-                    if (_needsHandyPassword) ...[
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        controller: _handyPassword,
-                        enabled: !_busy,
-                        obscureText: true,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        decoration: const InputDecoration(
-                          labelText: 'Existing Handy password',
-                        ),
-                        validator: (text) => (text ?? '').isEmpty
-                            ? 'Enter your Handy password.'
-                            : null,
-                        onFieldSubmitted: (_) => _submit(),
-                      ),
-                    ],
-                    if (!_existing) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        'For automatic sync, Handy saves your college login in secure storage on this phone. Signing out removes it.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
                     if (_error != null) ...[
                       const SizedBox(height: 14),
                       Semantics(
@@ -362,36 +296,11 @@ class _SignInScreenState extends State<SignInScreen> {
                                 ),
                                 const SizedBox(width: 10),
                                 Text(
-                                  _existing
-                                      ? 'Signing in…'
-                                      : 'Syncing your profile…',
+                                  'Syncing your profile…',
                                 ),
                               ],
                             )
-                          : Text(_existing ? 'Sign in' : 'Sign in and sync'),
-                    ),
-                    TextButton(
-                      onPressed: _busy
-                          ? null
-                          : () => setState(() {
-                              _existing = !_existing;
-                              _clearPassword();
-                            }),
-                      child: Text(
-                        _existing
-                            ? 'Sign in with Campus Connect'
-                            : 'Use an existing Handy password',
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _busy
-                          ? null
-                          : () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => const OnboardingScreen(),
-                              ),
-                            ),
-                      child: const Text('How Handy works'),
+                          : Text('Sign in and sync'),
                     ),
                   ],
                 ),
