@@ -1,24 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
-import '../data/app_state.dart';
-import '../logic/attendance.dart';
-import '../models/models.dart';
-import '../theme.dart';
-import '../widgets/app_icon.dart';
+import '../main.dart';
 
-/// Every class the student has marked, as a month and as a list.
+/// Shows the student's attendance-change history — what changed when, how many
+/// classes were added or removed, and whether each entry came from a portal
+/// sync or was auto-marked as absent.
 ///
-/// The college publishes running totals and nothing else — there is no
-/// per-day record to import, which is why Handy could never show a history.
-/// These are the student's own marks, so this screen is the only place in the
-/// app where attendance has a shape rather than a single number.
+/// Entries are kept for 72 hours and capped at 500 per roll number; older
+/// entries are pruned automatically on every sync.
 ///
-/// Scoped to one subject when opened from a subject, or to everything when
-/// opened from the profile.
+/// If [subjectId] is provided, only changes for that subject are shown.
 class AttendanceHistoryScreen extends StatefulWidget {
   const AttendanceHistoryScreen({super.key, this.subjectId});
 
-  /// Null shows every subject.
   final String? subjectId;
 
   @override
@@ -26,361 +21,195 @@ class AttendanceHistoryScreen extends StatefulWidget {
 }
 
 class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen> {
-  late DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
-
-  static const _monthNames = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December',
-  ];
-
   @override
   Widget build(BuildContext context) {
-    final state = AppStateScope.of(context);
-    final subject = widget.subjectId == null ? null : state.subjectsById[widget.subjectId];
-
-    final marks = state.marks
-        .where((m) => widget.subjectId == null || m.subjectId == widget.subjectId)
-        .toList()
-      ..sort((a, b) => b.date.compareTo(a.date));
-
-    final present = marks.where((m) => m.status == MarkStatus.present).length;
-    final absent = marks.where((m) => m.status == MarkStatus.absent).length;
-    final cancelled = marks.where((m) => m.status == MarkStatus.cancelled).length;
-
+    final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(subject?.shortName ?? 'Attendance history')),
-      body: marks.isEmpty
-          ? _Empty(scoped: subject != null)
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
-              children: [
-                _Totals(present: present, absent: absent, cancelled: cancelled),
-                const SizedBox(height: 18),
+      appBar: AppBar(title: const Text('Attendance History')),
+      body: StreamBuilder<List<Map<String, dynamic>>>(
+        stream: repository.watchAttendanceChanges(),
+        builder: (context, snap) {
+          if (snap.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          var changes = snap.data ?? [];
+          // Filter by subjectId when opened from a subject detail screen.
+          if (widget.subjectId != null) {
+            changes = changes.where((c) => c['subjectId'] == widget.subjectId).toList();
+          }
+          if (changes.isEmpty) {
+            return const Center(
+              child: Text(
+                'No attendance changes yet.\n'
+                'Changes appear here after your first portal sync.',
+                textAlign: TextAlign.center,
+              ),
+            );
+          }
+          return ListView.builder(
+            padding: const EdgeInsets.all(16),
+            itemCount: changes.length,
+            itemBuilder: (context, i) {
+              final c = changes[i];
+              final subjectName = c['subjectName'] as String? ?? 'Subject';
+              final prevAttended = (c['previousAttended'] as num?)?.toInt() ?? 0;
+              final prevHeld = (c['previousHeld'] as num?)?.toInt() ?? 0;
+              final currAttended = (c['currentAttended'] as num?)?.toInt() ?? 0;
+              final currHeld = (c['currentHeld'] as num?)?.toInt() ?? 0;
+              final attendedDelta = (c['attendedDelta'] as num?)?.toInt() ?? 0;
+              final pctDelta = (c['percentageDelta'] as num?)?.toDouble() ?? 0.0;
+              final source = c['source'] as String? ?? '';
+              final recordedAt = c['recordedAt'] as String? ?? '';
 
-                _MonthGrid(
-                  month: _month,
-                  marks: marks,
-                  onStep: (delta) => setState(
-                    () => _month = DateTime(_month.year, _month.month + delta),
+              final recordedTime = DateTime.tryParse(recordedAt ?? '');
+              final recordedStr =
+                  recordedTime != null
+                      ? DateFormat('dd MMM HH:mm').format(recordedTime.toLocal())
+                      : '';
+
+              final isAdded = attendedDelta > 0;
+              final isAbsent = source == 'autoAbsent';
+
+              final color = isAbsent
+                  ? theme.colorScheme.error
+                  : (isAdded ? theme.colorScheme.primary : theme.colorScheme.secondary);
+
+              final deltaStr = attendedDelta > 0
+                  ? '+$attendedDelta'
+                  : attendedDelta < 0
+                      ? attendedDelta.toString()
+                      : '';
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              subjectName,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              isAbsent
+                                  ? 'Auto-absent'
+                                  : (isAdded
+                                      ? 'Attended +$attendedDelta'
+                                      : attendedDelta < 0
+                                          ? 'Attended $attendedDelta'
+                                          : 'No change'),
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: color,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _StatChip(
+                              label: 'Was',
+                              value: '$prevAttended / $prevHeld',
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          Expanded(
+                            child: _StatChip(
+                              label: 'Now',
+                              value: '$currAttended / $currHeld',
+                              color: color,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (attendedDelta != 0 || pctDelta != 0) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _StatChip(
+                                label: 'Delta',
+                                value: '$deltaStr${pctDelta != 0 ? ' (${pctDelta.toStringAsFixed(1)}%)' : ''}',
+                                color: color,
+                              ),
+                            ),
+                            Expanded(
+                              child: _StatChip(
+                                label: 'Source',
+                                value: source == 'collegePortal' ? 'Portal' : 'Auto',
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Text(
+                        'Recorded $recordedStr',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-
-                const SizedBox(height: 22),
-                Text('EVERY MARK', style: Theme.of(context).textTheme.labelSmall),
-                const SizedBox(height: 8),
-                ...marks.map((mark) => _MarkRow(
-                      mark: mark,
-                      subject: state.subjectsById[mark.subjectId],
-                      showSubject: widget.subjectId == null,
-                    )),
-
-                const SizedBox(height: 16),
-                Text(
-                  'These are your own marks, not the college record. The portal '
-                  'publishes totals only — it has no per-day data to show.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ),
-    );
-  }
-}
-
-class _Empty extends StatelessWidget {
-  const _Empty({required this.scoped});
-  final bool scoped;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(36),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            AppIcon(
-              HugeIcons.strokeRoundedCalendar03,
-              size: 40,
-              color: Theme.of(context).textTheme.bodySmall?.color,
-            ),
-            const SizedBox(height: 14),
-            Text('Nothing marked yet', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 6),
-            Text(
-              scoped
-                  ? 'Mark this subject present or missed on Today and it will '
-                      'build up here.'
-                  : 'Mark your classes present or missed on Today. The college '
-                      'only publishes totals, so this is the one place your '
-                      'attendance has a history.',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
+              );
+            },
+          );
+        },
       ),
     );
   }
 }
 
-class _Totals extends StatelessWidget {
-  const _Totals({required this.present, required this.absent, required this.cancelled});
-
-  final int present;
-  final int absent;
-  final int cancelled;
-
-  @override
-  Widget build(BuildContext context) {
-    // Cancelled sits apart from the ratio deliberately: it was never held, so
-    // folding it into either side would misstate the rate.
-    final counted = present + absent;
-    final rate = roundPercentage(calculateAttendance(present, counted));
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(
-                  rate == null ? '—' : '${rate.toStringAsFixed(2)}%',
-                  style: TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -1.2,
-                    height: 1,
-                    color: statusColour(rate),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'of what you have marked',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                _Count(label: 'Present', value: present, colour: HandyColors.good),
-                _Count(label: 'Missed', value: absent, colour: HandyColors.bad),
-                _Count(
-                  label: 'Cancelled',
-                  value: cancelled,
-                  colour: Theme.of(context).textTheme.bodySmall?.color ?? Colors.grey,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _Count extends StatelessWidget {
-  const _Count({required this.label, required this.value, required this.colour});
+class _StatChip extends StatelessWidget {
+  const _StatChip({required this.label, required this.value, this.color});
 
   final String label;
-  final int value;
-  final Color colour;
+  final String value;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '$value',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.5,
-              color: colour,
-            ),
-          ),
-          Text(label, style: Theme.of(context).textTheme.bodySmall),
-        ],
-      ),
-    );
-  }
-}
-
-/// A month with a dot on every marked day, coloured by what happened.
-class _MonthGrid extends StatelessWidget {
-  const _MonthGrid({required this.month, required this.marks, required this.onStep});
-
-  final DateTime month;
-  final List<AttendanceMark> marks;
-  final ValueChanged<int> onStep;
-
-  @override
-  Widget build(BuildContext context) {
-    final muted = Theme.of(context).textTheme.bodySmall?.color;
-    final first = DateTime(month.year, month.month);
-    final daysInMonth = DateTime(month.year, month.month + 1, 0).day;
-    final leading = (first.weekday - 1) % 7;
-
-    final byDay = <int, List<AttendanceMark>>{};
-    for (final mark in marks) {
-      final parts = mark.date.split('-');
-      if (parts.length != 3) continue;
-      if (int.tryParse(parts[0]) != month.year) continue;
-      if (int.tryParse(parts[1]) != month.month) continue;
-      final day = int.tryParse(parts[2]);
-      if (day != null) byDay.putIfAbsent(day, () => []).add(mark);
-    }
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 12, 10, 14),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                IconButton(
-                  onPressed: () => onStep(-1),
-                  icon: AppIcon(HugeIcons.strokeRoundedArrowLeft01, size: 20),
-                  visualDensity: VisualDensity.compact,
-                ),
-                Expanded(
-                  child: Text(
-                    '${_AttendanceHistoryScreenState._monthNames[month.month - 1]} ${month.year}',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                IconButton(
-                  onPressed: () => onStep(1),
-                  icon: AppIcon(HugeIcons.strokeRoundedArrowRight01, size: 20),
-                  visualDensity: VisualDensity.compact,
-                ),
-              ],
-            ),
-            Row(
-              children: ['M', 'T', 'W', 'T', 'F', 'S', 'S']
-                  .map((d) => Expanded(
-                        child: Text(
-                          d,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: muted,
-                          ),
-                        ),
-                      ))
-                  .toList(),
-            ),
-            const SizedBox(height: 6),
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 7,
-                childAspectRatio: 1,
-              ),
-              itemCount: leading + daysInMonth,
-              itemBuilder: (context, i) {
-                if (i < leading) return const SizedBox.shrink();
-                final day = i - leading + 1;
-                final onDay = byDay[day] ?? const <AttendanceMark>[];
-
-                // A day with any absence is drawn as an absence. It is the
-                // fact worth seeing from across the month.
-                final colour = onDay.isEmpty
-                    ? Colors.transparent
-                    : onDay.any((m) => m.status == MarkStatus.absent)
-                        ? HandyColors.bad
-                        : onDay.every((m) => m.status == MarkStatus.cancelled)
-                            ? (muted ?? Colors.grey)
-                            : HandyColors.good;
-
-                return Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text('$day', style: const TextStyle(fontSize: 13)),
-                    const SizedBox(height: 3),
-                    Container(
-                      width: onDay.length > 1 ? 12 : 5,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: colour,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MarkRow extends StatelessWidget {
-  const _MarkRow({required this.mark, required this.subject, required this.showSubject});
-
-  final AttendanceMark mark;
-  final Subject? subject;
-  final bool showSubject;
-
-  @override
-  Widget build(BuildContext context) {
-    final (colour, icon) = switch (mark.status) {
-      MarkStatus.present => (HandyColors.good, HugeIcons.strokeRoundedTick02),
-      MarkStatus.absent => (HandyColors.bad, HugeIcons.strokeRoundedCancel01),
-      MarkStatus.cancelled => (
-          Theme.of(context).textTheme.bodySmall?.color ?? Colors.grey,
-          HugeIcons.strokeRoundedMinusSign,
-        ),
-    };
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              AppIcon(icon, size: 16, color: colour),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      showSubject ? Subject.displayName(subject) : mark.status.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      [
-                        mark.date,
-                        mark.startTime,
-                        if (mark.periods > 1) '${mark.periods} periods',
-                        if (showSubject) mark.status.label,
-                      ].join(' · '),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ],
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
-      ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: color,
+          ),
+        ),
+      ],
     );
   }
 }

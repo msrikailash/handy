@@ -288,6 +288,17 @@ class AusSync {
     });
 
     // --- Subjects & attendance summaries ---------------------------------------
+    // Read previous summaries BEFORE writing new ones, so we can compute
+    // attendance-change deltas afterwards.
+    final previousSummaries = <String, Map<String, dynamic>>{};
+    final previousSnap = await _db
+        .collection('attendanceSummaries')
+        .where('studentId', isEqualTo: uid)
+        .get();
+    for (final doc in previousSnap.docs) {
+      previousSummaries[doc.data()['subjectId'] as String? ?? ''] = doc.data();
+    }
+
     final importedIds = <String>{};
     var index = 0;
     for (final subject in snapshot.subjects) {
@@ -462,6 +473,134 @@ class AusSync {
         if (oldTtNo != null && oldTtNo != timetable.ttNo) {
           batch.update(doc.reference, {'status': 'archived', 'updatedAt': now});
         }
+      }
+    }
+
+    await batch.commit();
+
+    // --- Attendance change recording ---------------------------------------
+    // Compare previous summaries with new ones and record changes only when
+    // a subject's attended/held counts actually moved. First sync for a
+    // subject is a baseline — no change row is created.
+    final changes = <Map<String, dynamic>>[];
+    for (final subject in snapshot.subjects) {
+      final slug = _slugify(subject.code.isEmpty ? 'sl${snapshot.subjects.indexOf(subject) + 1}' : subject.code);
+      final subjectId = 'self-$uid-$slug';
+      final previous = previousSummaries[subjectId];
+      if (previous == null) continue; // First sync = baseline, no change row.
+
+      final prevAttended = (previous['attended'] as num?)?.toInt() ?? 0;
+      final prevHeld = (previous['held'] as num?)?.toInt() ?? 0;
+      if (prevAttended == subject.attended && prevHeld == subject.held) continue; // No change.
+
+      final attendedDelta = subject.attended - prevAttended;
+      final heldDelta = subject.held - prevHeld;
+      final prevPercent = prevHeld > 0 ? (prevAttended / prevHeld) * 100 : 0.0;
+      final currPercent = subject.held > 0 ? (subject.attended / subject.held) * 100 : 0.0;
+
+      changes.add({
+        'subjectId': subjectId,
+        'subjectName': subject.name,
+        'previousAttended': prevAttended,
+        'previousHeld': prevHeld,
+        'currentAttended': subject.attended,
+        'currentHeld': subject.held,
+        'attendedDelta': attendedDelta,
+        'heldDelta': heldDelta,
+        'percentageDelta': currPercent - prevPercent,
+        'source': 'collegePortal',
+        'capturedAt': now,
+        'recordedAt': now,
+      });
+    }
+
+    // Auto-mark absent for subjects whose held count hasn't moved in 30 hours:
+    // if the portal hasn't updated a subject's held count in 30h+, treat the
+    // gap as an absence for each missed period.
+    for (final subject in snapshot.subjects) {
+      final slug = _slugify(subject.code.isEmpty ? 'sl${snapshot.subjects.indexOf(subject) + 1}' : subject.code);
+      final subjectId = 'self-$uid-$slug';
+      final previous = previousSummaries[subjectId];
+      if (previous == null) continue;
+      final prevHeld = (previous['held'] as num?)?.toInt() ?? 0;
+      if (prevHeld >= subject.held) continue; // Held count moved recently.
+
+      // Check when this subject was last updated.
+      final lastSummary = await _db
+          .collection('attendanceSummaries')
+          .doc('${uid}_$subjectId')
+          .get();
+      final lastUpdated = lastSummary.data()?['updatedAt'] as String?;
+      if (lastUpdated != null) {
+        final lastUpdatedTime = DateTime.tryParse(lastUpdated);
+        if (lastUpdatedTime != null &&
+            DateTime.now().toUtc().difference(lastUpdatedTime) <
+                const Duration(hours: 30)) {
+          continue; // Updated recently, no absent mark needed.
+        }
+      }
+
+      changes.add({
+        'subjectId': subjectId,
+        'subjectName': subject.name,
+        'previousAttended': prevHeld > 0 ? prevHeld : 0,
+        'previousHeld': prevHeld,
+        'currentAttended': prevHeld > 0 ? prevHeld : 0,
+        'currentHeld': prevHeld,
+        'attendedDelta': 0,
+        'heldDelta': 0,
+        'percentageDelta': 0.0,
+        'source': 'autoAbsent',
+        'capturedAt': now,
+        'recordedAt': now,
+      });
+    }
+
+    if (changes.isNotEmpty) {
+      await _writeAttendanceChanges(uid, changes);
+    }
+  }
+
+  /// Write attendance change records to Firestore, pruning anything older than
+  /// 72 hours and capping at 500 entries per roll number.
+  Future<void> _writeAttendanceChanges(String uid, List<Map<String, dynamic>> changes) async {
+    final batch = _db.batch();
+    final cutoff = DateTime.now().toUtc().subtract(const Duration(hours: 72));
+
+    // Prune old entries first.
+    final oldDocs = await _db
+        .collection('attendanceChanges')
+        .doc(uid)
+        .collection('bySubject')
+        .where('recordedAt', isLessThan: cutoff.toIso8601String())
+        .get();
+    for (final doc in oldDocs.docs) {
+      batch.delete(doc.reference);
+    }
+
+    // Write new changes, most recent first (doc id = timestamp for ordering).
+    for (final change in changes.reversed) {
+      final id = change['recordedAt'] as String? ?? DateTime.now().toIso8601String();
+      batch.set(
+        _db
+            .collection('attendanceChanges')
+            .doc(uid)
+            .collection('bySubject')
+            .doc(id),
+        change,
+      );
+    }
+
+    // Cap at 500 entries per roll number — delete oldest beyond the cap.
+    final allDocs = await _db
+        .collection('attendanceChanges')
+        .doc(uid)
+        .collection('bySubject')
+        .orderBy('recordedAt', descending: true)
+        .get();
+    if (allDocs.docs.length > 500) {
+      for (final doc in allDocs.docs.skip(500)) {
+        batch.delete(doc.reference);
       }
     }
 

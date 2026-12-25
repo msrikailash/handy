@@ -325,7 +325,7 @@ class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
 
   static const _website = 'https://handy.vijayaapardhu.dev';
-  static const _github = 'https://github.com/Vijayapardhu';
+  static const _github = 'https://github.com/msrikailash/handy';
   static const _portfolio = 'https://vijayaapardhu.dev';
 
   @override

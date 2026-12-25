@@ -194,6 +194,14 @@ class ProfileScreen extends StatelessWidget {
                           onTap: () =>
                               _push(context, const NotificationsInboxScreen()),
                         ),
+                        const _Rule(),
+                        _ActionRow(
+                          icon: HugeIcons.strokeRoundedClipboard,
+                          label: 'Attendance History',
+                          detail: 'Per-subject changes from portal syncs',
+                          onTap: () =>
+                              _push(context, const AttendanceHistoryScreen()),
+                        ),
                       ],
                     ),
                   ),

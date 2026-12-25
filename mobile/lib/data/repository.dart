@@ -555,4 +555,62 @@ class Repository {
       'createdAt': DateTime.now().toIso8601String(),
     });
   }
+
+  /// Attendance change history collection — one subdocument per subject per
+  /// change event, keyed under `attendanceChanges/{uid}`.
+  ///
+  /// Kept at most 500 entries per roll number and pruned to 72 hours on every
+  /// write — mirrors the extension's chrome.storage.local limit.
+  Stream<List<Map<String, dynamic>>> watchAttendanceChanges() =>
+      _db
+          .collection('attendanceChanges')
+          .doc(_uid)
+          .collection('bySubject')
+          .orderBy('recordedAt', descending: true)
+          .snapshots()
+          .map((snap) => snap.docs.map((d) => d.data()).toList());
+
+  /// Write a batch of attendance change records, pruning anything older than
+  /// 72 hours and capping at 500 entries per roll number.
+  Future<void> writeAttendanceChanges(List<Map<String, dynamic>> changes) async {
+    if (changes.isEmpty) return;
+    final batch = _db.batch();
+    final now = DateTime.now().toUtc();
+    final cutoff = now.subtract(const Duration(hours: 72));
+
+    // Prune old entries first.
+    final oldDocs = await _db
+        .collection('attendanceChanges')
+        .doc(_uid)
+        .collection('bySubject')
+        .where('recordedAt', isLessThan: cutoff.toIso8601String())
+        .get();
+    for (final doc in oldDocs.docs) {
+      batch.delete(doc.reference);
+    }
+
+    // Write new changes, most recent first (doc id = timestamp for ordering).
+    for (final change in changes.reversed) {
+      final id = change['recordedAt'] as String? ?? now.toIso8601String();
+      batch.set(
+        _db.collection('attendanceChanges').doc(_uid).collection('bySubject').doc(id),
+        change,
+      );
+    }
+
+    // Cap at 500 entries per roll number — delete oldest beyond the cap.
+    final allDocs = await _db
+        .collection('attendanceChanges')
+        .doc(_uid)
+        .collection('bySubject')
+        .orderBy('recordedAt', descending: true)
+        .get();
+    if (allDocs.docs.length > 500) {
+      for (final doc in allDocs.docs.skip(500)) {
+        batch.delete(doc.reference);
+      }
+    }
+
+    await batch.commit();
+  }
 }

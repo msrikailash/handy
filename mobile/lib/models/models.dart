@@ -500,3 +500,92 @@ class LeaveRequest {
   static DateTime? _date(Object? value) =>
       value is String ? DateTime.tryParse(value)?.toLocal() : null;
 }
+
+/// One recorded change to a subject's attendance totals, written only when a
+/// portal sync actually moves the numbers. Stored under
+/// `attendanceChanges/{uid}` as a subcollection keyed by subjectId, with one
+/// document per change event.
+///
+/// Keeps at most 500 entries per roll number and prunes anything older than
+/// 72 hours on every write — the practical retention bound is ~3 days per
+/// Chrome storage limits on the extension side and the same cap here for
+/// parity.
+class AttendanceChange {
+  const AttendanceChange({
+    required this.id,
+    required this.subjectId,
+    required this.subjectName,
+    required this.previousAttended,
+    required this.previousHeld,
+    required this.currentAttended,
+    required this.currentHeld,
+    required this.attendedDelta,
+    required this.heldDelta,
+    required this.percentageDelta,
+    required this.source,
+    required this.capturedAt,
+    required this.recordedAt,
+  });
+
+  final String id;
+  final String subjectId;
+  final String subjectName;
+
+  /// Totals before this sync.
+  final int previousAttended;
+  final int previousHeld;
+
+  /// Totals after this sync.
+  final int currentAttended;
+  final int currentHeld;
+
+  /// currentAttended - previousAttended
+  final int attendedDelta;
+  /// currentHeld - previousHeld
+  final int heldDelta;
+
+  /// (currentAttended / currentHeld * 100) - (previousAttended / previousHeld * 100)
+  final double percentageDelta;
+
+  /// Where the data came from — "portal" for extension/API captures, "manual"
+  /// for student self-marks.
+  final String source;
+
+  /// When the portal capture happened.
+  final String capturedAt;
+
+  /// When this change row was written.
+  final String recordedAt;
+
+  factory AttendanceChange.fromMap(String id, Map<String, dynamic> d) =>
+      AttendanceChange(
+        id: id,
+        subjectId: d['subjectId'] as String? ?? '',
+        subjectName: d['subjectName'] as String? ?? '',
+        previousAttended: (d['previousAttended'] as num?)?.toInt() ?? 0,
+        previousHeld: (d['previousHeld'] as num?)?.toInt() ?? 0,
+        currentAttended: (d['currentAttended'] as num?)?.toInt() ?? 0,
+        currentHeld: (d['currentHeld'] as num?)?.toInt() ?? 0,
+        attendedDelta: (d['attendedDelta'] as num?)?.toInt() ?? 0,
+        heldDelta: (d['heldDelta'] as num?)?.toInt() ?? 0,
+        percentageDelta: (d['percentageDelta'] as num?)?.toDouble() ?? 0.0,
+        source: d['source'] as String? ?? '',
+        capturedAt: d['capturedAt'] as String? ?? '',
+        recordedAt: d['recordedAt'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toMap() => {
+    'subjectId': subjectId,
+    'subjectName': subjectName,
+    'previousAttended': previousAttended,
+    'previousHeld': previousHeld,
+    'currentAttended': currentAttended,
+    'currentHeld': currentHeld,
+    'attendedDelta': attendedDelta,
+    'heldDelta': heldDelta,
+    'percentageDelta': percentageDelta,
+    'source': source,
+    'capturedAt': capturedAt,
+    'recordedAt': recordedAt,
+  };
+}
