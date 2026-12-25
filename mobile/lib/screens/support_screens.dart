@@ -324,9 +324,9 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
 
-  static const _website = 'https://handy.vijayaapardhu.dev';
+  static const _website = 'https://handysync.vercel.app';
   static const _github = 'https://github.com/msrikailash/handy';
-  static const _portfolio = 'https://vijayaapardhu.dev';
+  static const _portfolio = 'https://handysync.vercel.app';
 
   @override
   Widget build(BuildContext context) {
@@ -424,14 +424,14 @@ class AboutScreen extends StatelessWidget {
               children: [
                 _LinkRow(
                   icon: HugeIcons.strokeRoundedGlobe02,
-                  label: 'handy.vijayaapardhu.dev',
+                  label: 'handysync.vercel.app',
                   detail: 'Handy on the web',
                   url: _website,
                 ),
                 Divider(height: 1, color: Theme.of(context).dividerColor),
                 _LinkRow(
                   icon: HugeIcons.strokeRoundedGlobe02,
-                  label: 'vijayaapardhu.dev',
+                  label: 'handysync.vercel.app',
                   detail: 'Portfolio',
                   url: _portfolio,
                 ),

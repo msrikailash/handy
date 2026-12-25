@@ -33,7 +33,7 @@ class Coding {
   final FirebaseAuth _auth;
   final FirebaseFirestore _db;
 
-  static const _base = 'https://handy.vijayaapardhu.dev';
+  static const _base = 'https://handysync.vercel.app';
 
   String get _uid => _auth.currentUser!.uid;
 

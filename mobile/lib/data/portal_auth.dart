@@ -44,7 +44,7 @@ class PortalAuth {
   final http.Client _client;
   final FlutterSecureStorage _storage;
 
-  static const _base = 'https://handy.vijayaapardhu.dev';
+  static const _base = 'https://handysync.vercel.app';
   static const _rollKey = 'handy.portal.roll';
   static const _passwordKey = 'handy.portal.password';
   static const _campusKey = 'handy.portal.campus';

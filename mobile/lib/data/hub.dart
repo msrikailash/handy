@@ -40,7 +40,7 @@ class Hub {
   final http.Client _client;
   final FirebaseAuth _auth;
 
-  static const _base = 'https://handy.vijayaapardhu.dev';
+  static const _base = 'https://handysync.vercel.app';
 
   /// Links a CodeForge account. Throws [HubException] with something the student can
   /// act on.
