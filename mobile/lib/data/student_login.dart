@@ -5,26 +5,19 @@ import 'aus_sync.dart';
 import 'portal_auth.dart';
 import 'repository.dart';
 
-/// The two passwords have different destinations. A Handy-only login can
-/// open an existing account, but can never create a new one.
+/// A Handy account is created only through a college portal sign-in — there is
+/// no Handy-only password login.
 class LoginRequest {
   const LoginRequest.college({
     required this.id,
     required Campus college,
     required String password,
-    this.handyPassword,
   }) : campus = college,
        portalPassword = password;
 
-  const LoginRequest.existing({required this.id, required String password})
-    : campus = null,
-      portalPassword = null,
-      handyPassword = password;
-
   final String id;
-  final Campus? campus;
-  final String? portalPassword;
-  final String? handyPassword;
+  final Campus campus;
+  final String portalPassword;
 }
 
 class StudentLogin {
@@ -38,31 +31,22 @@ class StudentLogin {
     final roll = request.id.trim().toUpperCase();
     final campus = request.campus;
     final password = request.portalPassword;
-    if (roll.isEmpty || (password ?? request.handyPassword ?? '').isEmpty) {
+    if (roll.isEmpty || password.isEmpty) {
       throw const PortalAuthException(
         'missing_credentials',
         'Enter your student ID and password.',
       );
     }
     try {
-      if (campus == null) {
-        await _repository.signIn(roll, request.handyPassword!);
-        if (!await _repository.hasStudentProfile()) {
-          throw const PortalAuthException(
-            'incomplete',
-            'Sign in with Campus Connect to finish setting up your profile.',
-          );
-        }
-      } else if (campus.usesWebViewLogin) {
+      if (campus.usesWebViewLogin) {
         await _aus.signInAndSync(
           rollNumber: roll,
-          password: password!,
-          handyPassword: request.handyPassword,
+          password: password,
         );
       } else {
         await _other.signIn(
           rollNumber: roll,
-          password: password!,
+          password: password,
           campus: campus,
         );
       }
@@ -84,7 +68,7 @@ String loginError(Object error) {
       'invalid-login-credentials' ||
       'user-not-found' ||
       'wrong-password' =>
-        'Check your Handy password or sign in with Campus Connect.',
+        'Check your college portal password and try again.',
       'too-many-requests' =>
         'Too many sign-in attempts. Please wait a few minutes.',
       'user-disabled' => 'This Handy account is disabled. Contact support.',

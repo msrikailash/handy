@@ -43,36 +43,8 @@ void main() {
     expect(seen!.campus, Campus.aec);
     expect(seen!.id, '24A91A0501');
     expect(seen!.portalPassword, 'portal-pass');
-    expect(seen!.handyPassword, isNull);
   });
 
-  testWidgets('offers the Handy password after an existing-account error', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: SignInScreen(
-          signIn: (_) async {
-            throw const AusAuthException(
-              'handy_password',
-              'This Handy account has a password of its own.',
-            );
-          },
-        ),
-      ),
-    );
-
-    await tester.enterText(find.byType(TextFormField).at(0), 'AUS26-10819');
-    await tester.pump();
-    await tester.enterText(find.byType(TextFormField).at(1), 'portal-pass');
-    final button = find.text('Sign in and sync');
-    await tester.ensureVisible(button);
-    await tester.tap(button);
-    await tester.pumpAndSettle();
-
-    expect(find.text('Existing Handy password'), findsOneWidget);
-    expect(find.textContaining('password of its own'), findsOneWidget);
-  });
 
   testWidgets(
     'opens in-app AUS verification when headless Turnstile needs help',
@@ -145,32 +117,4 @@ void main() {
     expect(find.textContaining('Verification was cancelled'), findsOneWidget);
   });
 
-  testWidgets('lets a student with their own Handy password sign in', (
-    tester,
-  ) async {
-    LoginRequest? seen;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: SignInScreen(
-          signIn: (r) async {
-            seen = r;
-          },
-        ),
-      ),
-    );
-
-    await tester.tap(find.text('Use an existing Handy password'));
-    await tester.pump();
-    await tester.enterText(find.byType(TextFormField).at(0), '25B11CS101');
-    await tester.enterText(find.byType(TextFormField).at(1), 'my-handy-pass');
-    final button = find.text('Sign in');
-    await tester.ensureVisible(button);
-    await tester.tap(button);
-    await tester.pumpAndSettle();
-
-    expect(seen, isNotNull);
-    expect(seen!.campus, isNull);
-    expect(seen!.handyPassword, 'my-handy-pass');
-    expect(seen!.portalPassword, isNull);
-  });
 }

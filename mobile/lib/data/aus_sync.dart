@@ -60,37 +60,12 @@ class AusSync {
   /// Proves the credentials against the college, then creates or opens the
   /// Handy account and imports everything. Throws [AusAuthException] for a
   /// rejected credential and [FirebaseAuthException] for an account problem.
-  ///
-  /// [handyPassword] is only for a student whose Handy account has its own
-  /// password (changed on the web). It is proved against Firebase before the
-  /// portal is opened, so a wrong Handy password is reported without another
-  /// college login.
   Future<void> signInAndSync({
     required String rollNumber,
     required String password,
-    String? handyPassword,
     bool remember = true,
   }) async {
     final roll = rollNumber.trim().toUpperCase();
-
-    User? existing;
-    if (handyPassword != null && handyPassword.isNotEmpty) {
-      try {
-        final cred = await _auth.signInWithEmailAndPassword(
-          email: Repository.emailForRoll(roll),
-          password: handyPassword,
-        );
-        existing = cred.user;
-      } on FirebaseAuthException catch (e) {
-        if (_isBadCredential(e)) {
-          throw const AusAuthException(
-            'handy_password',
-            'That Handy password did not match. Check it and try again.',
-          );
-        }
-        rethrow;
-      }
-    }
 
     // Identity first: nothing is written until the college has said yes.
     final snapshot = await _portal.signInAndFetch(
@@ -105,7 +80,7 @@ class AusSync {
       );
     }
 
-    final user = existing ?? await _ensureFirebaseAccount(roll);
+    final user = await _ensureFirebaseAccount(roll);
 
     await _import(user.uid, roll, snapshot);
 
