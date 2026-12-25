@@ -10,12 +10,14 @@ extension InferredCrt on TimetableEntry {
   bool get isSpecialSlot => isCrtSlot || isThubSlot || isSiSlot;
 }
 
-/// Determine the special period type based on consecutive free period count.
-/// 1 consecutive free period -> CRT
-/// 3+ consecutive free periods -> THUB (default, student can change to SI)
+/// Determine the special period type based on how many days in a week
+/// have consecutive free periods.
+///
+/// 1 day with consecutive free periods -> CRT
+/// 3+ days with consecutive free periods -> THUB/SI (student can rename)
 /// anything else -> null (no special periods)
-String? _specialPeriodType(int consecutiveCount) {
-  switch (consecutiveCount) {
+String? _specialPeriodType(int daysWithConsecutiveFreePeriods) {
+  switch (daysWithConsecutiveFreePeriods) {
     case 1:
       return 'CRT';
     case 3:
@@ -23,7 +25,6 @@ String? _specialPeriodType(int consecutiveCount) {
     case 5:
     case 6:
     case 7:
-    case 8:
       return 'THUB';
     default:
       return null;
@@ -33,8 +34,8 @@ String? _specialPeriodType(int consecutiveCount) {
 /// Derive special periods (CRT/THUB/SI) from one published week.
 /// Never persist inferred slots or use them to create attendance subjects.
 ///
-/// CRT: 1 consecutive free period
-/// THUB/SI: 3+ consecutive free periods
+/// CRT: 1 day with consecutive free periods in the week
+/// THUB/SI: 3+ days with consecutive free periods in a week
 /// Student can override names per subject via userOverrides map.
 List<TimetableEntry> withCrt(List<TimetableEntry> entries, {
   Set<String>? activeSubjects,
@@ -45,9 +46,11 @@ List<TimetableEntry> withCrt(List<TimetableEntry> entries, {
   final week = entries.where((e) => e.active && !e.isSpecialSlot).toList();
   final result = [...week];
 
-  // Group free periods by day and find consecutive runs.
+  // Group free periods by day and find consecutive runs per day.
+  final dayRunLengths = <int, int>{}; // dayOfWeek -> total run length
+  final dayRuns = <int, List<FreePeriod>>{}; // dayOfWeek -> list of runs
+
   for (final day in week.where((e) => e.type != 'break').map((e) => e.dayOfWeek).toSet()) {
-    final classes = entriesForDay(week, day);
     final gaps = freePeriods(week.where((e) => e.type != 'break').toList(), day);
 
     // Find consecutive runs of free periods.
@@ -60,53 +63,48 @@ List<TimetableEntry> withCrt(List<TimetableEntry> entries, {
       final runLength = i - runStart + 1;
       final run = gaps.sublist(runStart, i + 1);
 
-      final specialType = _specialPeriodType(runLength);
-      if (specialType != null) {
-        // Check if overlaps with existing classes.
-        final overlaps = classes.where((e) =>
-            e.startTime.compareTo(run.last.endTime) < 0 &&
-            e.endTime.compareTo(run.first.startTime) > 0).toList();
-        if (overlaps.any((e) => e.type == 'break' ||
-            (e.subjectId.isNotEmpty && (activeSubjects == null || activeSubjects.isEmpty ||
-                activeSubjects.contains(e.subjectId))) ||
-            e.subjectName.isNotEmpty || e.subjectCode.isNotEmpty || e.periodNo != null ||
-            e.startTime.compareTo(run.first.startTime) < 0 ||
-            e.endTime.compareTo(run.last.endTime) > 0)) {
-          i++;
-          continue;
-        }
-
-        result.removeWhere(overlaps.contains);
-        final version = classes.first.timetableVersionId;
-        // Use custom name from user overrides if available.
-        final customName = userOverrides?['$day:${run.first.periodNo}'];
-        final prefix = specialType.toLowerCase();
-        final key = 'local-$prefix:$version:$day:${run.first.periodNo}';
-        for (final slot in run) {
-          result.add(TimetableEntry(
-            id: '$key:${slot.periodNo}',
-            timetableVersionId: version,
-            dayOfWeek: day,
-            startTime: slot.startTime,
-            endTime: slot.endTime,
-            subjectId: key,
-            subjectName: customName ?? specialType,
-            facultyName: '',
-            room: null,
-            block: null,
-            periodNo: slot.periodNo,
-            strength: null,
-            opted: null,
-            type: 'activity',
-            active: true,
-          ));
-        }
-        i++;
-      } else {
-        i++;
-      }
+      dayRunLengths[day] = (dayRunLengths[day] ?? 0) + runLength;
+      (dayRuns[day] ??= []).addAll(run);
+      i++;
     }
   }
+
+  // Determine special type based on how many days have consecutive free periods.
+  final daysWithConsecutiveFreePeriods = dayRunLengths.length;
+  final specialType = _specialPeriodType(daysWithConsecutiveFreePeriods);
+
+  // If no special period type for this timetable version, return entries as-is.
+  if (specialType == null) return entries;
+
+  // Apply special period type to all days that have consecutive free periods.
+  for (final day in dayRuns.keys) {
+    final runs = dayRuns[day]!;
+    final version = entries.first.timetableVersionId;
+    final prefix = specialType.toLowerCase();
+    final customName = userOverrides?['$day'];
+
+    for (final slot in runs) {
+      final key = 'local-$prefix:$version:$day:${slot.periodNo}';
+      result.add(TimetableEntry(
+        id: '$key:${slot.periodNo}',
+        timetableVersionId: version,
+        dayOfWeek: day,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        subjectId: key,
+        subjectName: customName ?? specialType,
+        facultyName: '',
+        room: null,
+        block: null,
+        periodNo: slot.periodNo,
+        strength: null,
+        opted: null,
+        type: 'activity',
+        active: true,
+      ));
+    }
+  }
+
   return result;
 }
 
@@ -139,6 +137,10 @@ TimetableEntry? nextEntry(List<TimetableEntry> entries, int dayOfWeek, String no
 }
 
 /// Periods in the week's grid with no class on [dayOfWeek].
+///
+/// The portal sends rows only for periods actually taught, so a missing row is
+/// a free period. Times are recovered from the same period on another day,
+/// since a period keeps its slot all week.
 List<FreePeriod> freePeriods(List<TimetableEntry> entries, int dayOfWeek) {
   final timesByPeriod = <int, ({String start, String end})>{};
   for (final entry in entries) {
@@ -162,6 +164,11 @@ List<FreePeriod> freePeriods(List<TimetableEntry> entries, int dayOfWeek) {
 }
 
 /// A run of consecutive periods of the same subject, shown as one block.
+///
+/// The portal models a three-hour lab as three separate period rows. Listing
+/// them separately is technically faithful and practically useless — a student
+/// reading "Technical Hour" three times in a row has to work out for
+/// themselves that it's one long session.
 class ClassBlock {
   const ClassBlock({required this.entries});
 
@@ -175,6 +182,10 @@ class ClassBlock {
 }
 
 /// Groups a day's classes into blocks, merging neighbours that share a subject.
+///
+/// "Neighbouring" is by position in the sorted day, not by clock time: the
+/// portal's periods butt up against each other but a lunch gap doesn't, and a
+/// morning and afternoon session of the same subject should stay separate.
 List<ClassBlock> classBlocksForDay(List<TimetableEntry> entries, int dayOfWeek) {
   final day = entriesForDay(entries, dayOfWeek);
   if (day.isEmpty) return [];
@@ -184,6 +195,8 @@ List<ClassBlock> classBlocksForDay(List<TimetableEntry> entries, int dayOfWeek) 
 
   for (final entry in day.skip(1)) {
     final previous = current.last;
+    // Same subject *and* actually adjacent — the next period starts when the
+    // last one ended, give or take the portal's ten-minute changeover.
     final adjacent = entry.subjectId == previous.subjectId &&
         _minutesBetween(previous.endTime, entry.startTime) <= 15;
 
