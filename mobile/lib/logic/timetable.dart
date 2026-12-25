@@ -5,13 +5,59 @@ import '../models/timetable_entry.dart';
 
 extension InferredCrt on TimetableEntry {
   bool get isCrtSlot => id.startsWith('local-crt:');
+  bool get isThubSlot => id.startsWith('local-thub:');
+  bool get isSiSlot => id.startsWith('local-si:');
+  bool get isSpecialSlot => isCrtSlot || isThubSlot || isSiSlot;
 }
 
-/// Derive CRT from one published week. Never persist inferred slots or use
-/// them to create attendance subjects.
+/// Extract the timetable version number (ttNo) from timetableVersionId.
+/// Format: self-{uid}-tt{ttNo}
+int? _timetableVersionNumber(String timetableVersionId) {
+  final match = RegExp(r'-tt(\d+)$').firstMatch(timetableVersionId);
+  if (match == null) return null;
+  return int.tryParse(match.group(1)!);
+}
+
+/// Determine the special period type based on timetable version number.
+/// tt-1,2,3 -> CRT
+/// tt-4 -> THUB
+/// tt-5 -> SI (Smart Interviews)
+/// anything else -> null (no special periods)
+String? _specialPeriodType(int? ttNo) {
+  switch (ttNo) {
+    case 1:
+    case 2:
+    case 3:
+      return 'CRT';
+    case 4:
+      return 'THUB';
+    case 5:
+      return 'SI';
+    default:
+      return null;
+  }
+}
+
+/// Derive special periods (CRT/THUB/SI) from one published week.
+/// Never persist inferred slots or use them to create attendance subjects.
+///
+/// CRT (tt-1,2,3): Three consecutive free periods become one CRT block.
+/// THUB (tt-4): Three consecutive free periods become one THUB block.
+/// SI (tt-5): Three consecutive free periods become one SI (Smart Interview) block.
+/// Other timetable versions: no special periods.
 List<TimetableEntry> withCrt(List<TimetableEntry> entries, {Set<String>? activeSubjects}) {
-  final week = entries.where((e) => e.active && !e.isCrtSlot).toList();
+  if (entries.isEmpty) return [];
+
+  // Determine the timetable type from the timetableVersionId.
+  final ttNo = _timetableVersionNumber(entries.first.timetableVersionId);
+  final specialType = _specialPeriodType(ttNo);
+
+  // If no special period type for this timetable version, return entries as-is.
+  if (specialType == null) return entries;
+
+  final week = entries.where((e) => e.active && !e.isSpecialSlot).toList();
   final result = [...week];
+
   for (final day in week.where((e) => e.type != 'break').map((e) => e.dayOfWeek).toSet()) {
     final classes = entriesForDay(week, day);
     final gaps = freePeriods(week.where((e) => e.type != 'break').toList(), day);
@@ -37,12 +83,13 @@ List<TimetableEntry> withCrt(List<TimetableEntry> entries, {Set<String>? activeS
       }
       result.removeWhere(overlaps.contains);
       final version = classes.first.timetableVersionId;
-      final key = 'local-crt:$version:$day:${triple.first.periodNo}';
+      final prefix = specialType.toLowerCase();
+      final key = 'local-$prefix:$version:$day:${triple.first.periodNo}';
       for (final slot in triple) {
         result.add(TimetableEntry(
           id: '$key:${slot.periodNo}', timetableVersionId: version, dayOfWeek: day,
           startTime: slot.startTime, endTime: slot.endTime, subjectId: key,
-          subjectName: 'CRT', facultyName: '', room: null, block: null,
+          subjectName: specialType, facultyName: '', room: null, block: null,
           periodNo: slot.periodNo, strength: null, opted: null, type: 'activity', active: true,
         ));
       }

@@ -731,7 +731,7 @@ class _NextClassCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Then ${after!.first.isCrtSlot ? 'CRT' : _shortName(afterSubject)} at ${after!.startTime}',
+                    'Then ${after!.first.isSpecialSlot ? after!.first.subjectName : _shortName(afterSubject)} at ${after!.startTime}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -1334,7 +1334,7 @@ class _TimelineRow extends StatelessWidget {
                           // Only once the class has started. Marking yourself
                           // present at a lecture that begins in three hours is
                           // a promise, not a record.
-                          if (!upcoming && !block.first.isCrtSlot) ...[
+                          if (!upcoming && !block.first.isSpecialSlot) ...[
                             const SizedBox(height: 10),
                             _MarkRow(block: block, state: state),
                           ],

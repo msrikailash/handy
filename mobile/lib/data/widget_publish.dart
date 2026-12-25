@@ -77,7 +77,7 @@ Future<void> publishWidgetData({
           {
             's': block.startTime,
             'e': block.endTime,
-            'n': subjectsById[block.first.subjectId]?.name ?? (block.first.isCrtSlot ? 'CRT' : 'Class'),
+            'n': subjectsById[block.first.subjectId]?.name ?? (block.first.isSpecialSlot ? block.first.subjectName : 'Class'),
             // The short name too: a widget naming what comes *after* the
             // current class has room for "ADSAA" and not for the full title.
             'a': subjectsById[block.first.subjectId]?.shortName ?? '',

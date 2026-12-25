@@ -194,7 +194,7 @@ class Reminders {
     var id = 1000;
     final scheduledCrt = <String>{};
     for (final entry in entries.where((e) => e.active)) {
-      if (entry.isCrtSlot && !scheduledCrt.add(entry.subjectId)) continue;
+      if (entry.isSpecialSlot && !scheduledCrt.add(entry.subjectId)) continue;
       final subject = subjectsById[entry.subjectId];
       final when = _nextOccurrence(entry.dayOfWeek, entry.startTime)
           .subtract(Duration(minutes: leadMinutes));
