@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test';
 import 'package:handy/data/aus_sync.dart';
 import 'package:handy/data/student_login.dart';
 import 'package:handy/logic/campus.dart';
@@ -45,51 +45,7 @@ void main() {
     expect(seen!.portalPassword, 'portal-pass');
   });
 
-
-  testWidgets(
-    'opens in-app AUS verification when headless Turnstile needs help',
-    (tester) async {
-      var attempts = 0;
-      String? verifiedId;
-      String? verifiedPassword;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: SignInScreen(
-            signIn: (_) async {
-              attempts++;
-              if (attempts == 1) {
-                throw const AusAuthException(
-                  'interaction_required',
-                  'Complete the college verification to finish signing in.',
-                );
-              }
-            },
-            verifyAus: (id, password) async {
-              verifiedId = id;
-              verifiedPassword = password;
-              return true;
-            },
-          ),
-        ),
-      );
-
-      // Any ID containing AUS routes to Aditya University's portal flow.
-      await tester.enterText(find.byType(TextFormField).at(0), 'AUS26-10819');
-      await tester.pump();
-      await tester.enterText(find.byType(TextFormField).at(1), 'portal-pass');
-      final button = find.text('Sign in and sync');
-      await tester.ensureVisible(button);
-      await tester.tap(button);
-      await tester.pumpAndSettle();
-
-      expect(verifiedId, 'AUS26-10819');
-      expect(verifiedPassword, 'portal-pass');
-      expect(attempts, 2);
-      expect(find.textContaining('verification'), findsNothing);
-    },
-  );
-
-  testWidgets('stays on the form when in-app AUS verification is cancelled', (
+  testWidgets('shows an error when the portal requires interaction', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -101,7 +57,6 @@ void main() {
               'Complete the college verification to finish signing in.',
             );
           },
-          verifyAus: (_, _) async => false,
         ),
       ),
     );
@@ -114,7 +69,33 @@ void main() {
     await tester.tap(button);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Verification was cancelled'), findsOneWidget);
+    expect(find.textContaining('Complete the college verification'), findsOneWidget);
   });
 
+  testWidgets('shows an error when verification fails', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SignInScreen(
+          signIn: (_) async {
+            throw const AusAuthException(
+              'interaction_required',
+              'Complete the college verification to finish signing in.',
+            );
+          },
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byType(TextFormField).at(0), 'AUS26-10819');
+    await tester.pump();
+    await tester.enterText(find.byType(TextFormField).at(1), 'portal-pass');
+    final button = find.text('Sign in and sync');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Complete the college verification'), findsOneWidget);
+  });
 }

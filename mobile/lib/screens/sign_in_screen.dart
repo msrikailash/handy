@@ -1,16 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../data/aus_sync.dart';
 import '../data/student_login.dart';
 import '../logic/campus.dart';
 import '../theme.dart';
 import '../widgets/app_icon.dart';
-import 'aus_login_screen.dart';
-
-/// Pops true when the student proved the AUS portal in the in-app WebView.
-typedef AusVerification =
-    Future<bool?> Function(String rollNumber, String password);
 
 /// Firebase signs a new user in before their profile has been imported.
 /// Keep the form (including errors and progress) mounted until both finish.
@@ -61,10 +55,9 @@ class _LoginGateState extends State<LoginGate> {
 }
 
 class SignInScreen extends StatefulWidget {
-  const SignInScreen({super.key, required this.signIn, this.verifyAus});
+  const SignInScreen({super.key, required this.signIn});
 
   final Future<void> Function(LoginRequest) signIn;
-  final AusVerification? verifyAus;
 
   @override
   State<SignInScreen> createState() => _SignInScreenState();
@@ -113,40 +106,7 @@ class _SignInScreenState extends State<SignInScreen> {
       _obscure = true;
     });
     try {
-      try {
-        await widget.signIn(request);
-      } on AusAuthException catch (e) {
-        // The headless WebView cannot tap Cloudflare's interactive check on a
-        // fresh phone. Show the real portal inside the app once, then retry:
-        // the WebView session lets the second call import without logging in
-        // again.
-        if (e.code == 'interaction_required' &&
-            campus.usesWebViewLogin) {
-          if (!mounted) return;
-          final verifyAus = widget.verifyAus;
-          final navigator = Navigator.of(context);
-          final result = verifyAus != null
-              ? await verifyAus(id, _password.text)
-              : await navigator.push<bool>(
-                  MaterialPageRoute(
-                    builder: (_) => AusLoginScreen(
-                      rollNumber: id,
-                      password: _password.text,
-                    ),
-                  ),
-                );
-          if (!mounted) return;
-          if (result != true) {
-            throw const AusAuthException(
-              'cancelled',
-              'Verification was cancelled. Sign in again to finish setting up your profile.',
-            );
-          }
-          await widget.signIn(request);
-        } else {
-          rethrow;
-        }
-      }
+      await widget.signIn(request);
     } catch (e) {
       if (!mounted) return;
       setState(() {
