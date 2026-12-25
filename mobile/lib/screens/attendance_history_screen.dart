@@ -61,7 +61,7 @@ class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen> {
               final source = c['source'] as String? ?? '';
               final recordedAt = c['recordedAt'] as String? ?? '';
 
-              final recordedTime = DateTime.tryParse(recordedAt ?? '');
+              final recordedTime = DateTime.tryParse(recordedAt);
               final recordedStr =
                   recordedTime != null
                       ? DateFormat('dd MMM HH:mm').format(recordedTime.toLocal())

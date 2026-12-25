@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:handy/data/aus_sync.dart';
 import 'package:handy/data/student_login.dart';
 import 'package:handy/logic/campus.dart';

@@ -1,10 +1,7 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-import '../data/repository.dart';
 import '../data/settings.dart';
 import '../main.dart';
-import '../theme.dart';
 import 'widget_settings_screen.dart';
 import '../widgets/app_icon.dart';
 import '../widgets/update_sheet.dart';

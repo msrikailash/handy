@@ -135,7 +135,7 @@ class _ClassSheet extends StatelessWidget {
                   ),
                   DetailRow(
                     label: 'Periods',
-                    value: '${block.periods} × ${_minutes(block)} min',
+                    value: '${block.periods} · ${block.teachingMinutes} min total',
                     last: true,
                   ),
                 ],
@@ -218,15 +218,6 @@ class _ClassSheet extends StatelessWidget {
     }
     if (block.isMerged && last != null && last != first) return 'periods $first–$last';
     return 'period $first';
-  }
-
-  static int _minutes(ClassBlock block) {
-    int mins(String hhmm) {
-      final parts = hhmm.split(':');
-      return int.parse(parts[0]) * 60 + int.parse(parts[1]);
-    }
-
-    return ((mins(block.endTime) - mins(block.startTime)) / block.periods).round();
   }
 
   void _addNote(BuildContext context) {
