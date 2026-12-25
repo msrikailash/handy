@@ -160,7 +160,6 @@ class _SignInScreenState extends State<SignInScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final campus = _campus;
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -234,16 +233,6 @@ class _SignInScreenState extends State<SignInScreen> {
                           : null,
                       onChanged: (_) => _clearPassword(),
                     ),
-                    if (campus != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        'College: ${campus.label}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _password,
